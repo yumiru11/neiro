@@ -42,7 +42,7 @@ brew install ffmpeg
 ```
 
 - **不需要**系统安装 Nerd Font 也能运行 `--nerd-font off`；若要显示 Nerd Font 图标，请在终端模拟器设置中选用任意 Nerd Font（如 `JetBrainsMono Nerd Font`、`Symbols Nerd Font` 等）。
-- 发布二进制为 glibc 动态链接的 Linux x86_64 可执行文件（建议使用与构建环境相近或更新的发行版，如 Ubuntu 22.04+）。
+- 随附的预编译二进制为 Linux x86_64 动态链接版本，仅依赖 `libc` / `libm` / `libgcc_s`（TLS 由纯 Rust `rustls` 提供，不依赖系统 OpenSSL），但要求 **`GLIBC >= 2.39`**（如 Ubuntu 24.04+、Debian 13+）。**Ubuntu 22.04 等 glibc 较老的系统请使用源码包执行 `cargo build --release` 自行编译**，源码编译后可在本机任意现代 Linux 直接运行。
 
 ### 从源码构建
 
