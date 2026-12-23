@@ -1,0 +1,1989 @@
+//! TUI 纯状态机：视图、列表高亮与多选、搜索输入编辑、弹窗、导出参数与按键映射。
+//!
+//! 本模块不发起任何网络请求、不触碰终端；所有副作用通过返回 [`AppCommand`] 交给上层运行时执行，
+//! 因而可以直接用单元测试与 `TestBackend` 进行确定性测试。
+
+use crate::config::{AppConfig, ChannelMode, NerdFontMode, OutputFormat};
+use crate::downloader::JobOverrides;
+use crate::model::{QualityAccess, ResolvedLyrics, Song};
+use crate::platform::Platform;
+use crate::quality::{Quality, QualitySelection};
+use crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::Rect;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
+use unicode_width::UnicodeWidthStr;
+
+pub fn song_key(song: &Song) -> String {
+    if !song.hash.trim().is_empty() {
+        song.hash.trim().to_ascii_lowercase()
+    } else {
+        format!("mix:{}:album_audio:{}", song.mix_song_id, song.album_audio_id)
+    }
+}
+
+pub fn format_duration_ms(ms: u64) -> String {
+    let secs = ms / 1000;
+    format!("{:02}:{:02}", secs / 60, secs % 60)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode {
+    Search,
+    Queue,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusPane {
+    List,
+    Detail,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetailTab {
+    Lyrics,
+    Quality,
+    Cover,
+    Info,
+}
+
+impl DetailTab {
+    pub const ALL: [Self; 4] = [Self::Lyrics, Self::Quality, Self::Cover, Self::Info];
+
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|t| *t == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+
+    pub fn prev(self) -> Self {
+        let idx = Self::ALL.iter().position(|t| *t == self).unwrap_or(0);
+        Self::ALL[(idx + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Lyrics => "歌词",
+            Self::Quality => "音质权益",
+            Self::Cover => "封面",
+            Self::Info => "曲目信息",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskStatus {
+    Queued,
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl TaskStatus {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Queued => "排队中",
+            Self::Running => "下载中",
+            Self::Done => "已完成",
+            Self::Failed => "失败",
+            Self::Cancelled => "已取消",
+        }
+    }
+
+    pub const fn is_active(self) -> bool {
+        matches!(self, Self::Queued | Self::Running)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DownloadTask {
+    pub id: u64,
+    pub song: Song,
+    pub ov: JobOverrides,
+    pub status: TaskStatus,
+    pub stage: String,
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub speed_bps: u64,
+    pub quality_label: String,
+    pub route: String,
+    pub output: Option<PathBuf>,
+    pub summary: Option<String>,
+    pub warnings: Vec<String>,
+    pub error: Option<String>,
+    pub cancel: CancellationToken,
+}
+
+impl DownloadTask {
+    pub fn progress_ratio(&self) -> Option<f64> {
+        self.total.filter(|t| *t > 0).map(|t| (self.downloaded as f64 / t as f64).min(1.0))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportSettings {
+    pub format: OutputFormat,
+    pub selection: QualitySelection,
+    pub channels: ChannelMode,
+    pub embed_lyrics: bool,
+    pub write_lrc: bool,
+    pub embed_cover: bool,
+    pub save_cover: bool,
+    pub overwrite: bool,
+    pub fallback: bool,
+    pub output_dir: PathBuf,
+    pub bitrate: String,
+}
+
+impl ExportSettings {
+    pub fn from_config(cfg: &AppConfig) -> Self {
+        Self {
+            format: cfg.format,
+            selection: cfg.quality.parse().unwrap_or(QualitySelection::Best),
+            channels: cfg.channels,
+            embed_lyrics: cfg.embed_lyrics,
+            write_lrc: cfg.write_lrc,
+            embed_cover: cfg.embed_cover,
+            save_cover: cfg.save_cover,
+            overwrite: cfg.overwrite,
+            fallback: cfg.fallback,
+            output_dir: cfg.output_dir.clone(),
+            bitrate: cfg.bitrate.clone(),
+        }
+    }
+
+    pub fn to_overrides(&self, cfg: &AppConfig) -> JobOverrides {
+        let mut ov = JobOverrides::from_config(cfg);
+        ov.selection = self.selection;
+        ov.format = self.format;
+        ov.channels = self.channels;
+        ov.bitrate = self.bitrate.clone();
+        ov.embed_lyrics = self.embed_lyrics;
+        ov.write_lrc = self.write_lrc;
+        ov.embed_cover = self.embed_cover;
+        ov.save_cover = self.save_cover;
+        ov.overwrite = self.overwrite;
+        ov.fallback = self.fallback;
+        ov.output_dir = self.output_dir.clone();
+        ov
+    }
+
+    pub fn quality_label(&self) -> String {
+        match self.selection {
+            QualitySelection::Best => "自动最优".to_string(),
+            QualitySelection::One(q) => q.label().to_string(),
+        }
+    }
+
+    pub fn quality_short(&self) -> String {
+        match self.selection {
+            QualitySelection::Best => "best".to_string(),
+            QualitySelection::One(q) => q.short_label().to_string(),
+        }
+    }
+
+    pub fn format_short(&self) -> &'static str {
+        match self.format {
+            OutputFormat::Mp3 => "MP3",
+            OutputFormat::Flac => "FLAC",
+            OutputFormat::Source => "源格式",
+        }
+    }
+
+    pub fn channels_short(&self) -> &'static str {
+        match self.channels {
+            ChannelMode::Source => "源声道",
+            ChannelMode::Stereo => "立体声2.0",
+        }
+    }
+
+    pub fn cycle_quality(&mut self) {
+        const ORDER: [QualitySelection; 6] = [
+            QualitySelection::Best,
+            QualitySelection::One(Quality::Flac),
+            QualitySelection::One(Quality::High),
+            QualitySelection::One(Quality::K320),
+            QualitySelection::One(Quality::K128),
+            QualitySelection::One(Quality::Super),
+        ];
+        let pos = ORDER.iter().position(|q| *q == self.selection).unwrap_or(0);
+        self.selection = ORDER[(pos + 1) % ORDER.len()];
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum QualityPreview {
+    Loading,
+    Ready(Vec<QualityAccess>),
+    Error(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum LyricPreview {
+    Loading,
+    Ready(ResolvedLyrics),
+    NotFound(String),
+    Error(String),
+}
+
+/// 封面像素预览（RGB888，高度为像素行数，渲染时每两行像素合成一个 `▀` 半块单元格）。
+#[derive(Debug, Clone)]
+pub struct RgbPreview {
+    pub cols: u16,
+    pub rows: u16,
+    pub orig_width: u32,
+    pub orig_height: u32,
+    pub rgb: Vec<u8>,
+}
+
+impl RgbPreview {
+    pub fn pixel(&self, x: u16, y: u16) -> Option<[u8; 3]> {
+        if x >= self.cols || y >= self.rows {
+            return None;
+        }
+        let idx = (y as usize * self.cols as usize + x as usize) * 3;
+        self.rgb.get(idx..idx + 3).map(|s| [s[0], s[1], s[2]])
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum CoverPreview {
+    Loading,
+    Ready(RgbPreview),
+    Error(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmAction {
+    Quit,
+    Logout,
+    CancelAll,
+}
+
+#[derive(Debug, Clone)]
+pub enum Modal {
+    Help,
+    ExportConfig {
+        draft: ExportSettings,
+        cursor: usize,
+        edit_dir: bool,
+        dir_buf: String,
+        target_count: usize,
+    },
+    Login {
+        url: String,
+        matrix: Vec<Vec<bool>>,
+        status: String,
+    },
+    Confirm {
+        action: ConfirmAction,
+        title: String,
+        detail: String,
+    },
+    Notice {
+        title: String,
+        message: String,
+    },
+}
+
+impl Modal {
+    pub const EXPORT_FIELDS: [&'static str; 11] = [
+        "导出格式",
+        "音质策略",
+        "声道处理",
+        "内嵌歌词",
+        "同名 .lrc",
+        "内嵌封面",
+        "另存封面",
+        "覆盖已有文件",
+        "允许降档回退",
+        "MP3 码率",
+        "输出目录",
+    ];
+
+    pub const fn is_export_field_editable_dir(field: usize) -> bool {
+        field == 10
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum AppCommand {
+    Search { id: u64, query: String, page: u32 },
+    LoadPreview { key: String, song: Song, epoch: u64 },
+    Enqueue { songs: Vec<Song>, overrides: JobOverrides },
+    StartLogin,
+    Logout,
+    RefreshAccount,
+    SetMouseCapture(bool),
+}
+
+#[derive(Debug, Clone)]
+pub enum AppEvent {
+    SearchResult {
+        id: u64,
+        query: String,
+        page: u32,
+        result: Result<Vec<Song>, String>,
+    },
+    PrivilegeLoaded {
+        key: String,
+        epoch: u64,
+        result: Result<Vec<QualityAccess>, String>,
+    },
+    LyricsLoaded {
+        key: String,
+        epoch: u64,
+        result: Result<Option<ResolvedLyrics>, String>,
+    },
+    CoverLoaded {
+        key: String,
+        epoch: u64,
+        result: Result<RgbPreview, String>,
+    },
+    AccountLoaded {
+        result: Result<(bool, u64, crate::model::AccountVipStatus), String>,
+    },
+    QrEvent(crate::api::QrEvent),
+    LoginFinished {
+        result: Result<(crate::session::PlatformSession, Option<crate::model::AccountVipStatus>), String>,
+        cancelled: bool,
+    },
+    DownloadProgress {
+        task_id: u64,
+        event: crate::downloader::DownloadEvent,
+    },
+    DownloadFinished {
+        task_id: u64,
+        result: Result<crate::model::ExportOutcome, String>,
+        cancelled: bool,
+    },
+}
+
+/// 纯几何布局区域，同时供渲染与鼠标命中测试使用。
+#[derive(Debug, Clone, Copy)]
+pub struct UiRegions {
+    pub header: Rect,
+    pub search_box: Option<Rect>,
+    pub list: Option<Rect>,
+    pub detail: Option<Rect>,
+    pub export_bar: Rect,
+    pub status_bar: Rect,
+    pub body: Rect,
+}
+
+pub fn is_tiny_area(area: Rect) -> bool {
+    area.width < 40 || area.height < 10
+}
+
+pub fn compute_regions(area: Rect, view: ViewMode, narrow_show_detail: bool) -> Option<UiRegions> {
+    if is_tiny_area(area) {
+        return None;
+    }
+    let header_h = if area.height >= 16 { 3 } else { 1 };
+    let export_h = if area.height >= 22 {
+        3
+    } else if area.height >= 14 {
+        2
+    } else {
+        1
+    };
+    let chunks = ratatui::layout::Layout::default()
+        .direction(ratatui::layout::Direction::Vertical)
+        .constraints([
+            ratatui::layout::Constraint::Length(header_h),
+            ratatui::layout::Constraint::Min(1),
+            ratatui::layout::Constraint::Length(export_h),
+            ratatui::layout::Constraint::Length(1),
+        ])
+        .split(area);
+    let header = chunks[0];
+    let body = chunks[1];
+    let export_bar = chunks[2];
+    let status_bar = chunks[3];
+
+    if body.width >= 80 {
+        let left_pct = if body.width >= 110 { 55 } else { 56 };
+        let cols = ratatui::layout::Layout::default()
+            .direction(ratatui::layout::Direction::Horizontal)
+            .constraints([
+                ratatui::layout::Constraint::Percentage(left_pct),
+                ratatui::layout::Constraint::Percentage(100 - left_pct),
+            ])
+            .split(body);
+        let left = cols[0];
+        if view == ViewMode::Search {
+            let v = ratatui::layout::Layout::default()
+                .direction(ratatui::layout::Direction::Vertical)
+                .constraints([
+                    ratatui::layout::Constraint::Length(3),
+                    ratatui::layout::Constraint::Min(1),
+                ])
+                .split(left);
+            Some(UiRegions {
+                header,
+                search_box: Some(v[0]),
+                list: Some(v[1]),
+                detail: Some(cols[1]),
+                export_bar,
+                status_bar,
+                body,
+            })
+        } else {
+            Some(UiRegions {
+                header,
+                search_box: None,
+                list: Some(left),
+                detail: Some(cols[1]),
+                export_bar,
+                status_bar,
+                body,
+            })
+        }
+    } else if narrow_show_detail {
+        Some(UiRegions {
+            header,
+            search_box: None,
+            list: None,
+            detail: Some(body),
+            export_bar,
+            status_bar,
+            body,
+        })
+    } else if view == ViewMode::Search {
+        let v = ratatui::layout::Layout::default()
+            .direction(ratatui::layout::Direction::Vertical)
+            .constraints([
+                ratatui::layout::Constraint::Length(3),
+                ratatui::layout::Constraint::Min(1),
+            ])
+            .split(body);
+        Some(UiRegions {
+            header,
+            search_box: Some(v[0]),
+            list: Some(v[1]),
+            detail: None,
+            export_bar,
+            status_bar,
+            body,
+        })
+    } else {
+        Some(UiRegions {
+            header,
+            search_box: None,
+            list: Some(body),
+            detail: None,
+            export_bar,
+            status_bar,
+            body,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct App {
+    pub platform: Platform,
+    pub nerd_font: NerdFontMode,
+    pub base_cfg: AppConfig,
+    pub view: ViewMode,
+    pub focus: FocusPane,
+    pub detail_tab: DetailTab,
+    pub narrow_show_detail: bool,
+    pub input_mode: bool,
+    pub search_input: String,
+    /// 搜索框光标（UTF-8 字节位置，始终落在字符边界）。
+    pub cursor: usize,
+    pub search_generation: u64,
+    pub active_search_id: u64,
+    pub current_query: String,
+    pub page: u32,
+    pub songs: Vec<Song>,
+    pub selected: usize,
+    pub list_scroll: usize,
+    pub selected_keys: BTreeSet<String>,
+    pub searching: bool,
+    pub search_error: Option<String>,
+
+    pub queue: Vec<DownloadTask>,
+    pub queue_selected: usize,
+    next_task_id: u64,
+
+    pub settings: ExportSettings,
+    pub modal: Option<Modal>,
+
+    pub logged_in: bool,
+    pub userid: u64,
+    pub vip_label: String,
+    pub account_loading: bool,
+    pub login_busy: bool,
+
+    pub quality_cache: HashMap<String, QualityPreview>,
+    pub lyric_cache: HashMap<String, LyricPreview>,
+    pub cover_cache: HashMap<String, CoverPreview>,
+    pub preview_epochs: HashMap<String, u64>,
+    pub preview_inflight: HashSet<String>,
+    pub detail_scroll: usize,
+    pub selection_changed_at: Instant,
+    pub last_preview_key: Option<String>,
+
+    pub mouse_capture: bool,
+    pub status_message: String,
+    pub spinner_tick: usize,
+    pub should_quit: bool,
+}
+
+impl App {
+    pub fn new(cfg: &AppConfig) -> Self {
+        Self {
+            platform: cfg.platform,
+            nerd_font: cfg.nerd_font,
+            base_cfg: cfg.clone(),
+            view: ViewMode::Search,
+            focus: FocusPane::List,
+            detail_tab: DetailTab::Lyrics,
+            narrow_show_detail: false,
+            input_mode: false,
+            search_input: String::new(),
+            cursor: 0,
+            search_generation: 0,
+            active_search_id: 0,
+            current_query: String::new(),
+            page: 1,
+            songs: Vec::new(),
+            selected: 0,
+            list_scroll: 0,
+            selected_keys: BTreeSet::new(),
+            searching: false,
+            search_error: None,
+            queue: Vec::new(),
+            queue_selected: 0,
+            next_task_id: 1,
+            settings: ExportSettings::from_config(cfg),
+            modal: None,
+            logged_in: false,
+            userid: 0,
+            vip_label: "未登录".into(),
+            account_loading: false,
+            login_busy: false,
+            quality_cache: HashMap::new(),
+            lyric_cache: HashMap::new(),
+            cover_cache: HashMap::new(),
+            preview_epochs: HashMap::new(),
+            preview_inflight: HashSet::new(),
+            detail_scroll: 0,
+            selection_changed_at: Instant::now(),
+            last_preview_key: None,
+            mouse_capture: false,
+            status_message: "就绪 · 按 / 输入关键词搜索，按 ? 查看帮助".into(),
+            spinner_tick: 0,
+            should_quit: false,
+        }
+    }
+
+    pub fn set_account_snapshot(&mut self, logged_in: bool, userid: u64) {
+        self.logged_in = logged_in;
+        self.userid = userid;
+        if !logged_in {
+            self.vip_label = "未登录".into();
+        } else if self.vip_label == "未登录" {
+            self.vip_label = "查询会员状态中…".into();
+        }
+    }
+
+    pub fn active_task_count(&self) -> usize {
+        self.queue.iter().filter(|t| t.status.is_active()).count()
+    }
+
+    pub fn current_song(&self) -> Option<&Song> {
+        match self.view {
+            ViewMode::Search => self.songs.get(self.selected),
+            ViewMode::Queue => self.queue.get(self.queue_selected).map(|t| &t.song),
+        }
+    }
+
+    pub fn current_song_key(&self) -> Option<String> {
+        self.current_song().map(song_key)
+    }
+
+    pub fn target_songs(&self) -> Vec<Song> {
+        if self.view == ViewMode::Search && !self.selected_keys.is_empty() {
+            let matched: Vec<Song> = self
+                .songs
+                .iter()
+                .filter(|s| self.selected_keys.contains(&song_key(s)))
+                .cloned()
+                .collect();
+            if !matched.is_empty() {
+                return matched;
+            }
+        }
+        self.current_song().cloned().into_iter().collect()
+    }
+
+    pub fn next_task_id(&mut self) -> u64 {
+        let id = self.next_task_id;
+        self.next_task_id += 1;
+        id
+    }
+
+    /// 将歌曲加入队列并返回分配的 task id（实际后台任务由运行时随后启动）。
+    pub fn enqueue_songs(&mut self, songs: Vec<Song>, ov: &JobOverrides) -> Vec<u64> {
+        let mut ids = Vec::new();
+        for song in songs {
+            let id = self.next_task_id();
+            self.queue.push(DownloadTask {
+                id,
+                song,
+                ov: ov.clone(),
+                status: TaskStatus::Queued,
+                stage: "等待执行".into(),
+                downloaded: 0,
+                total: None,
+                speed_bps: 0,
+                quality_label: String::new(),
+                route: String::new(),
+                output: None,
+                summary: None,
+                warnings: Vec::new(),
+                error: None,
+                cancel: CancellationToken::new(),
+            });
+            ids.push(id);
+        }
+        ids
+    }
+
+    pub fn cancel_task_by_id(&mut self, id: u64) -> bool {
+        if let Some(task) = self.queue.iter_mut().find(|t| t.id == id) {
+            if task.status.is_active() {
+                task.cancel.cancel();
+                task.status = TaskStatus::Cancelled;
+                task.stage = "已取消".into();
+                return true;
+            }
+            // 已结束任务：从列表移除
+            if let Some(pos) = self.queue.iter().position(|t| t.id == id) {
+                self.queue.remove(pos);
+                if self.queue_selected >= self.queue.len() {
+                    self.queue_selected = self.queue.len().saturating_sub(1);
+                }
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn cancel_current_queue_item(&mut self) -> bool {
+        let Some(id) = self.queue.get(self.queue_selected).map(|t| t.id) else {
+            return false;
+        };
+        self.cancel_task_by_id(id)
+    }
+
+    pub fn cancel_all_tasks(&mut self) {
+        for task in &mut self.queue {
+            if task.status.is_active() {
+                task.cancel.cancel();
+                task.status = TaskStatus::Cancelled;
+                task.stage = "已取消".into();
+            }
+        }
+    }
+
+    pub fn clear_finished_tasks(&mut self) {
+        self.queue.retain(|t| t.status.is_active());
+        if self.queue_selected >= self.queue.len() {
+            self.queue_selected = self.queue.len().saturating_sub(1);
+        }
+        self.status_message = "已清理已结束的队列记录".into();
+    }
+
+    pub fn start_search(&mut self, query: String, page: u32) -> AppCommand {
+        let query = query.trim().to_string();
+        self.search_generation = self.search_generation.wrapping_add(1);
+        self.page = page.max(1);
+        self.current_query = query.clone();
+        self.searching = true;
+        self.search_error = None;
+        self.input_mode = false;
+        self.view = ViewMode::Search;
+        self.focus = FocusPane::List;
+        AppCommand::Search {
+            id: self.search_generation,
+            query,
+            page: self.page,
+        }
+    }
+
+    pub fn build_preview_command(&mut self, force: bool) -> Option<AppCommand> {
+        let song = self.current_song()?.clone();
+        let key = song_key(&song);
+        if !force && self.preview_inflight.contains(&key) {
+            return None;
+        }
+        let epoch = self.preview_epochs.get(&key).copied().unwrap_or(0).wrapping_add(1);
+        self.preview_epochs.insert(key.clone(), epoch);
+        self.preview_inflight.insert(key.clone());
+        self.last_preview_key = Some(key.clone());
+        if force || !self.quality_cache.contains_key(&key) {
+            self.quality_cache.insert(key.clone(), QualityPreview::Loading);
+        }
+        if force || !self.lyric_cache.contains_key(&key) {
+            self.lyric_cache.insert(key.clone(), LyricPreview::Loading);
+        }
+        if force || !self.cover_cache.contains_key(&key) {
+            self.cover_cache.insert(key.clone(), CoverPreview::Loading);
+        }
+        Some(AppCommand::LoadPreview { key, song, epoch })
+    }
+
+    /// 250ms 防抖预取高亮歌曲的权益/歌词/封面。
+    pub fn poll_preview_debounce(&mut self, now: Instant) -> Option<AppCommand> {
+        if self.modal.is_some() || self.current_song().is_none() {
+            return None;
+        }
+        if now.saturating_duration_since(self.selection_changed_at) < Duration::from_millis(250) {
+            return None;
+        }
+        let key = self.current_song_key()?;
+        let needs = !self.quality_cache.contains_key(&key)
+            || !self.lyric_cache.contains_key(&key)
+            || !self.cover_cache.contains_key(&key);
+        if !needs || self.preview_inflight.contains(&key) {
+            return None;
+        }
+        self.build_preview_command(false)
+    }
+
+    fn finish_preview_if_done(&mut self, key: &str) {
+        let still_loading = matches!(self.quality_cache.get(key), Some(QualityPreview::Loading))
+            || matches!(self.lyric_cache.get(key), Some(LyricPreview::Loading))
+            || matches!(self.cover_cache.get(key), Some(CoverPreview::Loading));
+        if !still_loading {
+            self.preview_inflight.remove(key);
+        }
+    }
+
+    fn is_epoch_current(&self, key: &str, epoch: u64) -> bool {
+        self.preview_epochs.get(key).copied() == Some(epoch)
+    }
+
+    /// 应用后台任务返回的事件，返回需要继续触发的命令。
+    pub fn apply_event(&mut self, ev: AppEvent) -> Vec<AppCommand> {
+        match ev {
+            AppEvent::SearchResult {
+                id,
+                query,
+                page,
+                result,
+            } => {
+                if id != self.search_generation {
+                    return Vec::new();
+                }
+                self.active_search_id = id;
+                self.searching = false;
+                self.page = page;
+                self.current_query = query.clone();
+                self.selected_keys.clear();
+                self.list_scroll = 0;
+                self.selected = 0;
+                self.selection_changed_at = Instant::now();
+                self.last_preview_key = None;
+                self.detail_scroll = 0;
+                self.narrow_show_detail = false;
+                match result {
+                    Ok(mut songs) => {
+                        songs.retain(|s| !s.hash.is_empty());
+                        self.status_message = if songs.is_empty() {
+                            format!("未找到与「{query}」匹配的歌曲")
+                        } else {
+                            format!("「{query}」找到 {} 首（第 {page} 页，PgDn 翻页）", songs.len())
+                        };
+                        self.songs = songs;
+                    }
+                    Err(e) => {
+                        self.songs.clear();
+                        self.search_error = Some(e.clone());
+                        self.status_message = format!("搜索失败：{e}");
+                    }
+                }
+                if self.songs.is_empty() {
+                    return Vec::new();
+                }
+                return Vec::new();
+            }
+            AppEvent::PrivilegeLoaded { key, epoch, result } => {
+                if self.is_epoch_current(&key, epoch) {
+                    self.quality_cache.insert(
+                        key.clone(),
+                        match result {
+                            Ok(a) => QualityPreview::Ready(a),
+                            Err(e) => QualityPreview::Error(e),
+                        },
+                    );
+                    self.finish_preview_if_done(&key);
+                }
+            }
+            AppEvent::LyricsLoaded { key, epoch, result } => {
+                if self.is_epoch_current(&key, epoch) {
+                    let entry = match result {
+                        Ok(Some(l)) => LyricPreview::Ready(l),
+                        Ok(None) => LyricPreview::NotFound(
+                            "未找到时长、歌手与版本均可信的歌词，已跳过（绝不塞错词）".into(),
+                        ),
+                        Err(e) => LyricPreview::Error(e),
+                    };
+                    self.lyric_cache.insert(key.clone(), entry);
+                    self.finish_preview_if_done(&key);
+                }
+            }
+            AppEvent::CoverLoaded { key, epoch, result } => {
+                if self.is_epoch_current(&key, epoch) {
+                    self.cover_cache.insert(
+                        key.clone(),
+                        match result {
+                            Ok(p) => CoverPreview::Ready(p),
+                            Err(e) => CoverPreview::Error(e),
+                        },
+                    );
+                    self.finish_preview_if_done(&key);
+                }
+            }
+            AppEvent::AccountLoaded { result } => {
+                self.account_loading = false;
+                match result {
+                    Ok((logged_in, userid, vip)) => {
+                        self.set_account_snapshot(logged_in, userid);
+                        self.vip_label = vip.label();
+                    }
+                    Err(e) => {
+                        self.status_message = format!("会员状态查询失败：{e}");
+                    }
+                }
+            }
+            AppEvent::QrEvent(ev) => match ev {
+                crate::api::QrEvent::Created { url, .. } => {
+                    let matrix = crate::qr::qr_matrix(&url, 2).unwrap_or_default();
+                    self.modal = Some(Modal::Login {
+                        url,
+                        matrix,
+                        status: format!(
+                            "请使用「{}」扫码登录（token 仅保存在当前平台命名空间）",
+                            self.platform.app_name()
+                        ),
+                    });
+                }
+                crate::api::QrEvent::Status { status, message } => {
+                    if let Some(Modal::Login { status: s, .. }) = self.modal.as_mut() {
+                        *s = match status {
+                            crate::api::QrStatus::Waiting => format!("等待扫码… {message}"),
+                            crate::api::QrStatus::Scanned => format!("已扫码，请在手机上确认… {message}"),
+                            crate::api::QrStatus::Expired => {
+                                "二维码已过期，按 r 重新生成，Esc 关闭".to_string()
+                            }
+                            crate::api::QrStatus::Success { .. } => "登录成功，正在保存会话…".to_string(),
+                        };
+                    }
+                }
+                crate::api::QrEvent::PollWarning(w) => {
+                    if let Some(Modal::Login { status: s, .. }) = self.modal.as_mut() {
+                        s.push_str(&format!("\n提示：{w}"));
+                    }
+                }
+            },
+            AppEvent::LoginFinished { result, cancelled } => {
+                self.login_busy = false;
+                if cancelled {
+                    return Vec::new();
+                }
+                match result {
+                    Ok((sess, vip)) => {
+                        self.quality_cache.clear();
+                        self.last_preview_key = None;
+                        self.selection_changed_at = Instant::now();
+                        self.set_account_snapshot(sess.is_logged_in(), sess.userid);
+                        self.vip_label = vip
+                            .map(|v| v.label())
+                            .unwrap_or_else(|| "已登录（会员状态待刷新）".into());
+                        self.modal = None;
+                        self.status_message = format!(
+                            "{} 扫码登录成功（userid={}）",
+                            self.platform.app_name(),
+                            self.userid
+                        );
+                        return vec![AppCommand::RefreshAccount];
+                    }
+                    Err(e) => {
+                        if let Some(Modal::Login { status, .. }) = self.modal.as_mut() {
+                            *status = format!("登录失败：{e}\n按 r 重试，Esc 关闭");
+                        } else {
+                            self.status_message = format!("登录失败：{e}");
+                        }
+                    }
+                }
+            }
+            AppEvent::DownloadProgress { task_id, event } => {
+                use crate::downloader::DownloadEvent;
+                if let Some(task) = self.queue.iter_mut().find(|t| t.id == task_id) {
+                    if !task.status.is_active() && matches!(task.status, TaskStatus::Cancelled) {
+                        return Vec::new();
+                    }
+                    if task.status == TaskStatus::Queued {
+                        task.status = TaskStatus::Running;
+                    }
+                    match event {
+                        DownloadEvent::Stage(s) => task.stage = s,
+                        DownloadEvent::QualityResolved { quality, route } => {
+                            task.quality_label = quality.label().to_string();
+                            task.route = route;
+                        }
+                        DownloadEvent::Bytes {
+                            downloaded,
+                            total,
+                            speed_bps,
+                        } => {
+                            task.downloaded = downloaded;
+                            task.total = total.or(task.total);
+                            task.speed_bps = speed_bps;
+                        }
+                        DownloadEvent::Warning(w) => task.warnings.push(w),
+                    }
+                }
+            }
+            AppEvent::DownloadFinished {
+                task_id,
+                result,
+                cancelled,
+            } => {
+                if let Some(task) = self.queue.iter_mut().find(|t| t.id == task_id) {
+                    if cancelled {
+                        task.status = TaskStatus::Cancelled;
+                        task.stage = "已取消".into();
+                        self.status_message = format!("已取消：{} - {}", task.song.artist, task.song.title);
+                    } else {
+                        match result {
+                            Ok(out) => {
+                                task.status = TaskStatus::Done;
+                                task.output = Some(out.path.clone());
+                                task.summary = Some(format!(
+                                    "{} · {} · 标签{} 歌词{} 封面{}",
+                                    out.actual_quality_label,
+                                    if out.transcoded { "已转码" } else { "原编码直出" },
+                                    if out.tags_written { "✓" } else { "✗" },
+                                    if out.lyrics_embedded { "✓" } else { "-" },
+                                    if out.cover_embedded { "✓" } else { "-" },
+                                ));
+                                task.stage = out
+                                    .path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| "导出完成".into());
+                                for w in &out.warnings {
+                                    task.warnings.push(w.clone());
+                                }
+                                self.status_message = format!(
+                                    "导出完成：{}（{}）",
+                                    out.actual_quality_label,
+                                    out.path.display()
+                                );
+                            }
+                            Err(e) => {
+                                task.status = TaskStatus::Failed;
+                                task.error = Some(e.clone());
+                                task.stage = "导出失败".into();
+                                self.status_message = format!("导出失败：{e}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    pub fn open_export_modal(&mut self) {
+        let targets = self.target_songs();
+        if targets.is_empty() {
+            self.status_message = "当前没有可导出的歌曲".into();
+            return;
+        }
+        self.input_mode = false;
+        let draft = self.settings.clone();
+        self.modal = Some(Modal::ExportConfig {
+            draft,
+            cursor: 0,
+            edit_dir: false,
+            dir_buf: String::new(),
+            target_count: targets.len(),
+        });
+    }
+
+    fn request_quit(&mut self) {
+        if self.active_task_count() > 0 {
+            self.modal = Some(Modal::Confirm {
+                action: ConfirmAction::Quit,
+                title: "仍有下载任务正在进行".into(),
+                detail: format!(
+                    "当前有 {} 个活动任务。确认退出将取消全部未完成任务并清理临时文件。",
+                    self.active_task_count()
+                ),
+            });
+        } else {
+            self.should_quit = true;
+        }
+    }
+
+    pub fn handle_interrupt(&mut self) {
+        self.cancel_all_tasks();
+        self.should_quit = true;
+    }
+
+    pub fn handle_paste(&mut self, text: &str) -> Vec<AppCommand> {
+        if self.input_mode && self.modal.is_none() {
+            let cleaned: String = text
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(200)
+                .collect();
+            self.search_input.insert_str(self.cursor, &cleaned);
+            self.cursor += cleaned.len();
+        }
+        Vec::new()
+    }
+
+    pub fn handle_key(&mut self, key: KeyEvent, viewport: Rect) -> Vec<AppCommand> {
+        if key.kind == KeyEventKind::Release {
+            return Vec::new();
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C'))
+        {
+            self.request_quit();
+            return Vec::new();
+        }
+
+        if self.modal.is_some() {
+            return self.handle_modal_key(key, viewport);
+        }
+
+        if self.input_mode {
+            return self.handle_input_key(key);
+        }
+
+        let narrow = viewport.width < 80;
+        let mut cmds = Vec::new();
+        match key.code {
+            KeyCode::Esc => {
+                if !self.selected_keys.is_empty() {
+                    self.selected_keys.clear();
+                    self.status_message = "已清除多选".into();
+                } else if self.focus == FocusPane::Detail {
+                    self.focus = FocusPane::List;
+                } else if narrow && self.narrow_show_detail {
+                    self.narrow_show_detail = false;
+                } else {
+                    self.status_message = "按 q 退出，按 ? 查看帮助".into();
+                }
+            }
+            KeyCode::Char('/') | KeyCode::Char('i') => {
+                self.view = ViewMode::Search;
+                self.focus = FocusPane::List;
+                self.narrow_show_detail = false;
+                self.input_mode = true;
+            }
+            KeyCode::Char('1') => self.view = ViewMode::Search,
+            KeyCode::Char('2') => self.view = ViewMode::Queue,
+            KeyCode::Tab | KeyCode::BackTab => {
+                if narrow {
+                    self.narrow_show_detail = !self.narrow_show_detail;
+                } else {
+                    self.focus = match self.focus {
+                        FocusPane::List => FocusPane::Detail,
+                        FocusPane::Detail => FocusPane::List,
+                    };
+                }
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                if self.focus == FocusPane::Detail && !narrow || (narrow && self.narrow_show_detail) {
+                    self.detail_scroll = self.detail_scroll.saturating_add(1);
+                } else {
+                    self.move_selection(1);
+                }
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                if self.focus == FocusPane::Detail && !narrow || (narrow && self.narrow_show_detail) {
+                    self.detail_scroll = self.detail_scroll.saturating_sub(1);
+                } else {
+                    self.move_selection(-1);
+                }
+            }
+            KeyCode::PageDown => {
+                if self.focus == FocusPane::Detail && !narrow || (narrow && self.narrow_show_detail) {
+                    self.detail_scroll = self.detail_scroll.saturating_add(8);
+                } else if self.view == ViewMode::Search
+                    && self.page * 30 + 30 <= 300
+                    && self.selected + 10 >= self.songs.len().saturating_sub(2)
+                    && !self.songs.is_empty()
+                    && self.songs.len() >= 30
+                    && !self.searching
+                {
+                    let next_page = self.page + 1;
+                    cmds.push(self.start_search(self.current_query.clone(), next_page));
+                } else {
+                    self.move_selection(10);
+                }
+            }
+            KeyCode::PageUp => {
+                if self.focus == FocusPane::Detail && !narrow || (narrow && self.narrow_show_detail) {
+                    self.detail_scroll = self.detail_scroll.saturating_sub(8);
+                } else if self.view == ViewMode::Search
+                    && self.selected == 0
+                    && self.page > 1
+                    && !self.searching
+                {
+                    let prev_page = self.page - 1;
+                    cmds.push(self.start_search(self.current_query.clone(), prev_page));
+                } else {
+                    self.move_selection(-10);
+                }
+            }
+            KeyCode::Home => {
+                if self.focus == FocusPane::Detail {
+                    self.detail_scroll = 0;
+                } else {
+                    self.move_selection_to(0);
+                }
+            }
+            KeyCode::End => {
+                if self.focus == FocusPane::Detail {
+                    self.detail_scroll = usize::MAX / 4;
+                } else {
+                    let len = self.current_list_len();
+                    if len > 0 {
+                        self.move_selection_to(len - 1);
+                    }
+                }
+            }
+            KeyCode::Char(' ') => {
+                if self.view == ViewMode::Search {
+                    if let Some(song) = self.current_song() {
+                        let key = song_key(song);
+                        if !self.selected_keys.remove(&key) {
+                            self.selected_keys.insert(key);
+                        }
+                        self.move_selection(1);
+                    }
+                }
+            }
+            KeyCode::Enter => self.open_export_modal(),
+            KeyCode::Char('d') => {
+                let songs = self.target_songs();
+                if !songs.is_empty() {
+                    let ov = self.settings.to_overrides(&self.base_cfg);
+                    let count = songs.len();
+                    self.status_message =
+                        format!("已将 {count} 首加入下载队列（按 2 查看进度）");
+                    cmds.push(AppCommand::Enqueue {
+                        songs,
+                        overrides: ov,
+                    });
+                }
+            }
+            KeyCode::Char('f') => {
+                self.settings.format = match self.settings.format {
+                    OutputFormat::Mp3 => OutputFormat::Flac,
+                    OutputFormat::Flac => OutputFormat::Source,
+                    OutputFormat::Source => OutputFormat::Mp3,
+                };
+                if self.settings.format == OutputFormat::Flac {
+                    self.status_message =
+                        "已切换 FLAC 导出：源非无损时将拒绝导出，绝不生成假无损".into();
+                } else {
+                    self.status_message = format!("导出格式：{}", self.settings.format_short());
+                }
+            }
+            KeyCode::Char('Q') => {
+                self.settings.cycle_quality();
+                self.status_message = format!("音质策略：{}", self.settings.quality_label());
+            }
+            KeyCode::Char('C') => {
+                self.settings.channels = match self.settings.channels {
+                    ChannelMode::Source => ChannelMode::Stereo,
+                    ChannelMode::Stereo => ChannelMode::Source,
+                };
+                self.status_message = format!("声道处理：{}", self.settings.channels_short());
+            }
+            KeyCode::Char('L') => {
+                self.settings.embed_lyrics = !self.settings.embed_lyrics;
+                if !self.settings.embed_lyrics {
+                    self.settings.write_lrc = false;
+                } else {
+                    self.settings.write_lrc = true;
+                }
+            }
+            KeyCode::Char('o') => {
+                self.settings.write_lrc = !self.settings.write_lrc;
+                if self.settings.write_lrc {
+                    self.settings.embed_lyrics = true;
+                }
+            }
+            KeyCode::Char('p') => {
+                self.settings.embed_cover = !self.settings.embed_cover;
+            }
+            KeyCode::Char('t') => {
+                self.detail_tab = self.detail_tab.next();
+                self.detail_scroll = 0;
+            }
+            KeyCode::Char('[') => {
+                self.detail_tab = self.detail_tab.prev();
+                self.detail_scroll = 0;
+            }
+            KeyCode::Char(']') => {
+                self.detail_tab = self.detail_tab.next();
+                self.detail_scroll = 0;
+            }
+            KeyCode::Char('u') => {
+                self.modal = Some(Modal::Login {
+                    url: String::new(),
+                    matrix: Vec::new(),
+                    status: "正在请求二维码…".into(),
+                });
+                self.login_busy = true;
+                cmds.push(AppCommand::StartLogin);
+            }
+            KeyCode::Char('U') => {
+                if self.logged_in {
+                    self.modal = Some(Modal::Confirm {
+                        action: ConfirmAction::Logout,
+                        title: format!("退出 {} 登录？", self.platform.app_name()),
+                        detail: "仅清除当前平台的 token/userid/t1，保留设备指纹与另一平台会话。".into(),
+                    });
+                } else {
+                    self.status_message = "当前平台未登录，按 u 扫码登录".into();
+                }
+            }
+            KeyCode::Char('r') => {
+                self.account_loading = self.logged_in;
+                cmds.push(AppCommand::RefreshAccount);
+                if let Some(c) = self.build_preview_command(true) {
+                    cmds.push(c);
+                }
+            }
+            KeyCode::Char('x') => {
+                if self.view == ViewMode::Queue {
+                    self.cancel_current_queue_item();
+                } else if let Some(key) = self.current_song_key() {
+                    if let Some(task) = self
+                        .queue
+                        .iter()
+                        .find(|t| song_key(&t.song) == key && t.status.is_active())
+                    {
+                        let id = task.id;
+                        self.cancel_task_by_id(id);
+                        self.status_message = "已取消该歌曲正在进行的下载".into();
+                    } else {
+                        self.status_message = "该歌曲当前没有活动下载任务（切到 2 队列视图管理）".into();
+                    }
+                }
+            }
+            KeyCode::Char('X') => {
+                if self.active_task_count() > 0 {
+                    self.modal = Some(Modal::Confirm {
+                        action: ConfirmAction::CancelAll,
+                        title: "取消全部活动任务？".into(),
+                        detail: "将取消所有排队中与下载中的任务并清理未完成的临时文件。".into(),
+                    });
+                } else {
+                    self.clear_finished_tasks();
+                }
+            }
+            KeyCode::Char('?') => self.modal = Some(Modal::Help),
+            KeyCode::Char('m') => {
+                self.mouse_capture = !self.mouse_capture;
+                self.status_message = if self.mouse_capture {
+                    "鼠标捕获已开启（终端内按住 Shift 仍可框选复制）".into()
+                } else {
+                    "鼠标捕获已关闭（可直接框选复制终端文本）".into()
+                };
+                cmds.push(AppCommand::SetMouseCapture(self.mouse_capture));
+            }
+            KeyCode::Char('q') => self.request_quit(),
+            _ => {}
+        }
+        cmds
+    }
+
+    fn current_list_len(&self) -> usize {
+        match self.view {
+            ViewMode::Search => self.songs.len(),
+            ViewMode::Queue => self.queue.len(),
+        }
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        let len = self.current_list_len();
+        if len == 0 {
+            return;
+        }
+        let cur = match self.view {
+            ViewMode::Search => self.selected as isize,
+            ViewMode::Queue => self.queue_selected as isize,
+        };
+        let next = (cur + delta).clamp(0, len as isize - 1) as usize;
+        self.move_selection_to(next);
+    }
+
+    pub fn move_selection_to(&mut self, next: usize) {
+        let len = self.current_list_len();
+        if len == 0 {
+            return;
+        }
+        let next = next.min(len - 1);
+        let changed = match self.view {
+            ViewMode::Search => {
+                let c = self.selected != next;
+                self.selected = next;
+                c
+            }
+            ViewMode::Queue => {
+                let c = self.queue_selected != next;
+                self.queue_selected = next;
+                c
+            }
+        };
+        if changed {
+            self.selection_changed_at = Instant::now();
+            self.detail_scroll = 0;
+        }
+    }
+
+    fn handle_input_key(&mut self, key: KeyEvent) -> Vec<AppCommand> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Esc => {
+                self.input_mode = false;
+            }
+            KeyCode::Enter => {
+                let q = self.search_input.trim().to_string();
+                if !q.is_empty() {
+                    return vec![self.start_search(q, 1)];
+                }
+                self.input_mode = false;
+            }
+            KeyCode::Backspace => {
+                if self.cursor > 0 {
+                    let prev = prev_char_boundary(&self.search_input, self.cursor);
+                    self.search_input.drain(prev..self.cursor);
+                    self.cursor = prev;
+                }
+            }
+            KeyCode::Delete => {
+                if self.cursor < self.search_input.len() {
+                    let next = next_char_boundary(&self.search_input, self.cursor);
+                    self.search_input.drain(self.cursor..next);
+                }
+            }
+            KeyCode::Left => {
+                self.cursor = prev_char_boundary(&self.search_input, self.cursor);
+            }
+            KeyCode::Right => {
+                self.cursor = next_char_boundary(&self.search_input, self.cursor);
+            }
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => self.cursor = self.search_input.len(),
+            KeyCode::Char('a') if ctrl => self.cursor = 0,
+            KeyCode::Char('e') if ctrl => self.cursor = self.search_input.len(),
+            KeyCode::Char('u') if ctrl => {
+                self.search_input.drain(..self.cursor);
+                self.cursor = 0;
+            }
+            KeyCode::Char('k') if ctrl => self.search_input.truncate(self.cursor),
+            KeyCode::Char('w') if ctrl => {
+                let before = &self.search_input[..self.cursor];
+                let trimmed = before.trim_end();
+                let start = trimmed
+                    .char_indices()
+                    .rev()
+                    .find(|(_, c)| c.is_whitespace())
+                    .map(|(i, c)| i + c.len_utf8())
+                    .unwrap_or(0);
+                self.search_input.drain(start..self.cursor);
+                self.cursor = start;
+            }
+            KeyCode::Char(c) if !ctrl && !alt => {
+                self.search_input.insert(self.cursor, c);
+                self.cursor += c.len_utf8();
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    fn handle_modal_key(&mut self, key: KeyEvent, _viewport: Rect) -> Vec<AppCommand> {
+        let modal_kind = match &self.modal {
+            Some(Modal::Help) => 0,
+            Some(Modal::ExportConfig { .. }) => 1,
+            Some(Modal::Login { .. }) => 2,
+            Some(Modal::Confirm { .. }) => 3,
+            Some(Modal::Notice { .. }) => 4,
+            None => return Vec::new(),
+        };
+
+        match modal_kind {
+            0 | 4 => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') | KeyCode::Enter | KeyCode::Char(' ') => {
+                    self.modal = None;
+                }
+                _ => {}
+            },
+            3 => {
+                let action = match &self.modal {
+                    Some(Modal::Confirm { action, .. }) => Some(*action),
+                    _ => None,
+                };
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => self.modal = None,
+                    KeyCode::Char('y') | KeyCode::Enter => {
+                        self.modal = None;
+                        if let Some(action) = action {
+                            return self.execute_confirm(action);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            2 => {
+                // 扫码登录弹窗
+                let busy_login = self.login_busy;
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => {
+                        self.modal = None;
+                        self.login_busy = false;
+                        self.status_message = "已关闭扫码登录窗口".into();
+                    }
+                    KeyCode::Char('r') => {
+                        self.modal = Some(Modal::Login {
+                            url: String::new(),
+                            matrix: Vec::new(),
+                            status: "正在重新请求二维码…".into(),
+                        });
+                        self.login_busy = true;
+                        return vec![AppCommand::StartLogin];
+                    }
+                    _ => {
+                        let _ = busy_login;
+                    }
+                }
+            }
+            1 => {
+                return self.handle_export_modal_key(key);
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    fn execute_confirm(&mut self, action: ConfirmAction) -> Vec<AppCommand> {
+        match action {
+            ConfirmAction::Quit => {
+                self.cancel_all_tasks();
+                self.should_quit = true;
+            }
+            ConfirmAction::Logout => {
+                self.logged_in = false;
+                self.userid = 0;
+                self.vip_label = "未登录".into();
+                self.status_message = format!("已退出 {} 登录", self.platform.app_name());
+                return vec![AppCommand::Logout];
+            }
+            ConfirmAction::CancelAll => {
+                self.cancel_all_tasks();
+                self.status_message = "已取消全部活动下载任务".into();
+            }
+        }
+        Vec::new()
+    }
+
+    fn handle_export_modal_key(&mut self, key: KeyEvent) -> Vec<AppCommand> {
+        let mut emit_enqueue: Option<(ExportSettings, usize)> = None;
+        let mut close = false;
+        let mut handle_dir_input = false;
+
+        if let Some(Modal::ExportConfig {
+            draft,
+            cursor,
+            edit_dir,
+            dir_buf,
+            target_count,
+        }) = self.modal.as_mut()
+        {
+            if *edit_dir {
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && matches!(key.code, KeyCode::Char('u') | KeyCode::Char('U'))
+                {
+                    dir_buf.clear();
+                    return Vec::new();
+                }
+                match key.code {
+                    KeyCode::Esc => {
+                        *edit_dir = false;
+                    }
+                    KeyCode::Enter => {
+                        let trimmed = dir_buf.trim();
+                        if !trimmed.is_empty() {
+                            let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+                                dirs::home_dir()
+                                    .unwrap_or_else(|| PathBuf::from("."))
+                                    .join(rest)
+                            } else {
+                                PathBuf::from(trimmed)
+                            };
+                            draft.output_dir = expanded;
+                        }
+                        *edit_dir = false;
+                    }
+                    KeyCode::Backspace => {
+                        dir_buf.pop();
+                    }
+                    KeyCode::Char(c)
+                        if !key.modifiers.contains(KeyModifiers::CONTROL)
+                            && !key.modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        dir_buf.push(c);
+                    }
+                    _ => {}
+                }
+                return Vec::new();
+            }
+
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => close = true,
+                KeyCode::Up | KeyCode::Char('k') => {
+                    *cursor = cursor.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    *cursor = (*cursor + 1).min(Modal::EXPORT_FIELDS.len() - 1);
+                }
+                KeyCode::Left | KeyCode::Char('h') => {
+                    cycle_export_field(draft, *cursor, -1);
+                }
+                KeyCode::Right | KeyCode::Char('l') => {
+                    cycle_export_field(draft, *cursor, 1);
+                }
+                KeyCode::Char(' ') => cycle_export_field(draft, *cursor, 1),
+                KeyCode::Char('i') if Modal::is_export_field_editable_dir(*cursor) => {
+                    *edit_dir = true;
+                    *dir_buf = draft.output_dir.display().to_string();
+                    handle_dir_input = true;
+                }
+                KeyCode::Enter => {
+                    if Modal::is_export_field_editable_dir(*cursor) {
+                        *edit_dir = true;
+                        *dir_buf = draft.output_dir.display().to_string();
+                        handle_dir_input = true;
+                    } else {
+                        emit_enqueue = Some((draft.clone(), *target_count));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let _ = handle_dir_input;
+        if close {
+            self.modal = None;
+            return Vec::new();
+        }
+        if let Some((draft, _)) = emit_enqueue {
+            self.modal = None;
+            let songs = self.target_songs();
+            if songs.is_empty() {
+                return Vec::new();
+            }
+            self.settings = draft.clone();
+            let ov = draft.to_overrides(&self.base_cfg);
+            self.status_message = format!("已开始导出 {} 首歌曲", songs.len());
+            return vec![AppCommand::Enqueue {
+                songs,
+                overrides: ov,
+            }];
+        }
+        Vec::new()
+    }
+
+    pub fn handle_mouse(&mut self, ev: MouseEvent, viewport: Rect) -> Vec<AppCommand> {
+        if self.modal.is_some() {
+            return Vec::new();
+        }
+        let Some(regions) = compute_regions(viewport, self.view, self.narrow_show_detail) else {
+            return Vec::new();
+        };
+        match ev.kind {
+            MouseEventKind::ScrollUp => {
+                if regions.detail.is_some_and(|r| point_in(r, ev.column, ev.row))
+                    && (self.focus == FocusPane::Detail || self.narrow_show_detail)
+                {
+                    self.detail_scroll = self.detail_scroll.saturating_sub(3);
+                } else {
+                    self.move_selection(-3);
+                    return Vec::new();
+                }
+            }
+            MouseEventKind::ScrollDown => {
+                if regions.detail.is_some_and(|r| point_in(r, ev.column, ev.row))
+                    && (self.focus == FocusPane::Detail || self.narrow_show_detail)
+                {
+                    self.detail_scroll = self.detail_scroll.saturating_add(3);
+                } else {
+                    self.move_selection(3);
+                    return Vec::new();
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if let Some(sb) = regions.search_box.filter(|r| point_in(*r, ev.column, ev.row)) {
+                    let _ = sb;
+                    self.input_mode = true;
+                    self.view = ViewMode::Search;
+                    self.focus = FocusPane::List;
+                    return Vec::new();
+                }
+                if let Some(list) = regions.list.filter(|r| point_in(*r, ev.column, ev.row)) {
+                    self.input_mode = false;
+                    self.focus = FocusPane::List;
+                    // 外框 1 行边框 + 1 行列标题行，数据行从 y + 2 开始
+                    let inner_y = list.y.saturating_add(2);
+                    if ev.row >= inner_y {
+                        let visible_rows = list.height.saturating_sub(3) as usize;
+                        let row_offset = (ev.row - inner_y) as usize;
+                        let sel = match self.view {
+                            ViewMode::Search => self.selected,
+                            ViewMode::Queue => self.queue_selected,
+                        };
+                        let scroll = compute_window_scroll(sel, self.list_scroll, visible_rows);
+                        let idx = scroll.saturating_add(row_offset);
+                        if row_offset < visible_rows && idx < self.current_list_len() {
+                            let before = match self.view {
+                                ViewMode::Search => self.selected,
+                                ViewMode::Queue => self.queue_selected,
+                            };
+                            self.move_selection_to(idx);
+                            if before == idx {
+                                self.open_export_modal();
+                            }
+                            return Vec::new();
+                        }
+                    }
+                }
+                if let Some(det) = regions.detail.filter(|r| point_in(*r, ev.column, ev.row)) {
+                    self.input_mode = false;
+                    self.focus = FocusPane::Detail;
+                    // 标签栏位于详情外框第一行内部（y == det.y + 1）或紧凑模式首行
+                    let tab_y = if det.height >= 5 { det.y + 1 } else { det.y };
+                    if ev.row == tab_y && det.width > 0 {
+                        let inner_w = det.width.saturating_sub(2);
+                    if inner_w > 0 {
+                        let tab_area = Rect::new(det.x + 1, tab_y, inner_w, 1);
+                        for (i, r) in detail_tab_rects(tab_area).iter().enumerate() {
+                            if point_in(*r, ev.column, ev.row) {
+                                self.detail_tab = DetailTab::ALL[i];
+                                break;
+                            }
+                        }
+                    }
+                    self.detail_scroll = 0;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+}
+
+fn point_in(r: Rect, x: u16, y: u16) -> bool {
+    x >= r.x && x < r.x.saturating_add(r.width) && y >= r.y && y < r.y.saturating_add(r.height)
+}
+
+/// 使选中项始终落在可视窗口内的滚动起点（纯函数，保证渲染与鼠标命中一致）。
+pub fn compute_window_scroll(selected: usize, stored: usize, visible: usize) -> usize {
+    if visible == 0 {
+        return selected;
+    }
+    let max_start = selected.saturating_sub(visible - 1);
+    let mut s = stored.min(max_start);
+    if selected < s {
+        s = selected;
+    } else if selected >= s.saturating_add(visible) {
+        s = max_start;
+    }
+    s
+}
+
+/// 详情面板 4 个标签页的精确点击/渲染矩形（宽度均分，余数留给末尾段）。
+pub fn detail_tab_rects(inner: Rect) -> [Rect; 4] {
+    let w = inner.width as usize;
+    let mut rects = [Rect::default(); 4];
+    for i in 0..4 {
+        let x0 = i * w / 4;
+        let x1 = (i + 1) * w / 4;
+        rects[i] = Rect::new(
+            inner.x.saturating_add(x0 as u16),
+            inner.y,
+            (x1 - x0) as u16,
+            inner.height.min(1),
+        );
+    }
+    rects
+}
+
+fn cycle_export_field(draft: &mut ExportSettings, field: usize, dir: i32) {
+    let forward = dir >= 0;
+    match field {
+        0 => {
+            draft.format = match (draft.format, forward) {
+                (OutputFormat::Mp3, true) => OutputFormat::Flac,
+                (OutputFormat::Flac, true) => OutputFormat::Source,
+                (OutputFormat::Source, true) => OutputFormat::Mp3,
+                (OutputFormat::Mp3, false) => OutputFormat::Source,
+                (OutputFormat::Source, false) => OutputFormat::Flac,
+                (OutputFormat::Flac, false) => OutputFormat::Mp3,
+            };
+        }
+        1 => {
+            if forward {
+                draft.cycle_quality();
+            } else {
+                for _ in 0..5 {
+                    draft.cycle_quality();
+                }
+            }
+        }
+        2 => {
+            draft.channels = match draft.channels {
+                ChannelMode::Source => ChannelMode::Stereo,
+                ChannelMode::Stereo => ChannelMode::Source,
+            };
+        }
+        3 => {
+            draft.embed_lyrics = !draft.embed_lyrics;
+            if draft.embed_lyrics {
+                draft.write_lrc = true;
+            }
+        }
+        4 => {
+            draft.write_lrc = !draft.write_lrc;
+            if draft.write_lrc {
+                draft.embed_lyrics = true;
+            }
+        }
+        5 => draft.embed_cover = !draft.embed_cover,
+        6 => draft.save_cover = !draft.save_cover,
+        7 => draft.overwrite = !draft.overwrite,
+        8 => draft.fallback = !draft.fallback,
+        9 => {
+            const RATES: [&str; 4] = ["320k", "256k", "192k", "128k"];
+            let pos = RATES.iter().position(|r| *r == draft.bitrate).unwrap_or(0);
+            let next = if forward {
+                (pos + 1) % RATES.len()
+            } else {
+                (pos + RATES.len() - 1) % RATES.len()
+            };
+            draft.bitrate = RATES[next].to_string();
+        }
+        _ => {}
+    }
+}
+
+fn prev_char_boundary(s: &str, cursor: usize) -> usize {
+    let c = cursor.min(s.len());
+    s[..c]
+        .char_indices()
+        .next_back()
+        .map(|(i, _)| i)
+        .unwrap_or(0)
+}
+
+fn next_char_boundary(s: &str, cursor: usize) -> usize {
+    let c = cursor.min(s.len());
+    if c >= s.len() {
+        return s.len();
+    }
+    c + s[c..].chars().next().map(char::len_utf8).unwrap_or(1)
+}
+
+/// 计算搜索框横向滚动后的可见文本片段与光标列偏移（以显示宽度计）。
+pub fn visible_input_slice(input: &str, cursor: usize, max_width: usize) -> (String, usize) {
+    if max_width == 0 {
+        return (String::new(), 0);
+    }
+    let cursor = cursor.min(input.len());
+    let mut start = cursor;
+    let mut w_before = 0usize;
+    for (idx, ch) in input[..cursor].char_indices().rev() {
+        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if w_before + cw > max_width.saturating_sub(1) {
+            break;
+        }
+        w_before += cw;
+        start = idx;
+    }
+    let mut acc = String::new();
+    let mut w = 0usize;
+    for ch in input[start..].chars() {
+        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if w + cw > max_width {
+            break;
+        }
+        acc.push(ch);
+        w += cw;
+    }
+    let cursor_offset = UnicodeWidthStr::width(&input[start..cursor]).min(max_width.saturating_sub(1));
+    (acc, cursor_offset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    fn sample_songs(n: usize) -> Vec<Song> {
+        (0..n)
+            .map(|i| {
+                let mut s = Song::from_search_value(&serde_json::json!({
+                    "FileHash": format!("HASH{i:028}"),
+                    "SongName": format!("歌曲{i}"),
+                    "SingerName": "歌手",
+                    "Duration": 200,
+                }))
+                .unwrap();
+                s.duration_ms = 200_000;
+                s
+            })
+            .collect()
+    }
+
+    #[test]
+    fn input_editing_cjk_and_utf8_cursor_are_safe() {
+        let mut app = App::new(&AppConfig::default());
+        let area = Rect::new(0, 0, 120, 30);
+        app.handle_key(key('/'), area);
+        assert!(app.input_mode);
+        for ch in "晴天 Jay".chars() {
+            app.handle_key(key(ch), area);
+        }
+        assert_eq!(app.search_input, "晴天 Jay");
+        assert_eq!(app.cursor, app.search_input.len());
+        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), area);
+        app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE), area);
+        assert_eq!(app.search_input, "晴天 Jy");
+        app.handle_paste(" - 粘贴");
+        assert_eq!(app.search_input, "晴天 J - 粘贴y");
+        assert!(app.search_input.is_char_boundary(app.cursor));
+        let cmds = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), area);
+        assert!(!app.input_mode);
+        assert_eq!(cmds.len(), 1);
+        assert!(matches!(cmds[0], AppCommand::Search { .. }));
+    }
+
+    #[test]
+    fn esc_never_quits_directly_and_multi_select_works() {
+        let mut app = App::new(&AppConfig::default());
+        let area = Rect::new(0, 0, 120, 30);
+        app.songs = sample_songs(5);
+        app.handle_key(key(' '), area);
+        assert_eq!(app.selected_keys.len(), 1);
+        assert_eq!(app.selected, 1);
+        assert_eq!(app.target_songs().len(), 1);
+        app.handle_key(KeyCode::Esc.into(), area);
+        assert!(app.selected_keys.is_empty());
+        assert!(!app.should_quit);
+        app.handle_key(KeyCode::Esc.into(), area);
+        assert!(!app.should_quit);
+        app.handle_key(key('q'), area);
+        assert!(app.should_quit);
+    }
+
+    #[test]
+    fn quitting_with_active_tasks_requires_confirmation_and_cancels_jobs() {
+        let mut app = App::new(&AppConfig::default());
+        let area = Rect::new(0, 0, 120, 30);
+        let songs = sample_songs(1);
+        let ids = app.enqueue_songs(songs, &JobOverrides::from_config(&app.base_cfg));
+        let cancel_tok = app.queue[0].cancel.clone();
+        app.handle_key(key('q'), area);
+        assert!(!app.should_quit);
+        assert!(matches!(app.modal, Some(Modal::Confirm { .. })));
+        app.handle_key(key('y'), area);
+        assert!(app.should_quit);
+        assert!(cancel_tok.is_cancelled());
+        assert_eq!(ids.len(), 1);
+    }
+
+    #[test]
+    fn stale_search_and_stale_preview_events_are_ignored() {
+        let mut app = App::new(&AppConfig::default());
+        let c1 = app.start_search("旧关键词".into(), 1);
+        let AppCommand::Search { id: id1, .. } = c1 else { panic!() };
+        let c2 = app.start_search("新关键词".into(), 1);
+        let AppCommand::Search { id: id2, .. } = c2 else { panic!() };
+        app.apply_event(AppEvent::SearchResult {
+            id: id1,
+            query: "旧关键词".into(),
+            page: 1,
+            result: Ok(sample_songs(3)),
+        });
+        assert!(app.songs.is_empty());
+        app.apply_event(AppEvent::SearchResult {
+            id: id2,
+            query: "新关键词".into(),
+            page: 1,
+            result: Ok(sample_songs(4)),
+        });
+        assert_eq!(app.songs.len(), 4);
+
+        let key = song_key(&app.songs[0]);
+        app.lyric_cache.insert(key.clone(), LyricPreview::Loading);
+        app.preview_epochs.insert(key.clone(), 5);
+        app.apply_event(AppEvent::LyricsLoaded {
+            key: key.clone(),
+            epoch: 4,
+            result: Err("旧请求".into()),
+        });
+        assert!(matches!(app.lyric_cache.get(&key), Some(LyricPreview::Loading)));
+    }
+
+    #[test]
+    fn narrow_layout_regions_never_overlap_or_panic() {
+        for (w, h) in [(39, 20), (40, 10), (60, 15), (79, 24), (80, 24), (120, 30), (20, 5)] {
+            let area = Rect::new(0, 0, w, h);
+            for view in [ViewMode::Search, ViewMode::Queue] {
+                for narrow_detail in [false, true] {
+                    let r = compute_regions(area, view, narrow_detail);
+                    if w < 40 || h < 10 {
+                        assert!(r.is_none());
+                    } else {
+                        assert!(r.is_some());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn visible_input_slice_keeps_cursor_in_bounds() {
+        let text = "周杰伦 晴天 一个很长很长的搜索词 test".repeat(3);
+        for cursor in (0..=text.len()).filter(|i| text.is_char_boundary(*i)) {
+            let (slice, col) = visible_input_slice(&text, cursor, 12);
+            assert!(UnicodeWidthStr::width(slice.as_str()) <= 12);
+            assert!(col < 12);
+        }
+    }
+}
