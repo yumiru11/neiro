@@ -25,7 +25,11 @@ pub struct WorkerContext {
 }
 
 impl WorkerContext {
-    pub fn new(client: Arc<KugouClient>, tx: UnboundedSender<AppEvent>, concurrency: usize) -> Self {
+    pub fn new(
+        client: Arc<KugouClient>,
+        tx: UnboundedSender<AppEvent>,
+        concurrency: usize,
+    ) -> Self {
         let limiter = Arc::new(TaskLimiter::new(concurrency));
         Self {
             client,
@@ -41,7 +45,10 @@ impl WorkerContext {
         let sem = self.api_sem.clone();
         tokio::spawn(async move {
             let result = async {
-                let _permit = sem.acquire_owned().await.map_err(|_| "任务调度器已关闭".to_string())?;
+                let _permit = sem
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| "任务调度器已关闭".to_string())?;
                 client
                     .search(&query, page, 30)
                     .await
@@ -189,7 +196,13 @@ impl WorkerContext {
         });
     }
 
-    pub fn spawn_download(&self, task_id: u64, song: Song, ov: JobOverrides, cancel: CancellationToken) {
+    pub fn spawn_download(
+        &self,
+        task_id: u64,
+        song: Song,
+        ov: JobOverrides,
+        cancel: CancellationToken,
+    ) {
         let client = self.client.clone();
         let tx = self.tx.clone();
         let limiter = self.limiter.clone();
@@ -218,10 +231,7 @@ impl WorkerContext {
 
             let tx_cb = tx.clone();
             let cb = move |ev| {
-                let _ = tx_cb.send(AppEvent::DownloadProgress {
-                    task_id,
-                    event: ev,
-                });
+                let _ = tx_cb.send(AppEvent::DownloadProgress { task_id, event: ev });
             };
             let res = download_one(&client, &song, &ov, &cb, &cancel).await;
             let cancelled = cancel.is_cancelled() || matches!(res, Err(Error::Cancelled));

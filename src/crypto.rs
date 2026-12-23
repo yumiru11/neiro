@@ -45,9 +45,7 @@ pub fn value_to_param_string(value: &Value) -> String {
         Value::Bool(b) => b.to_string(),
         Value::Number(n) => n.to_string(),
         Value::Null => String::new(),
-        Value::Array(_) | Value::Object(_) => {
-            serde_json::to_string(value).unwrap_or_default()
-        }
+        Value::Array(_) | Value::Object(_) => serde_json::to_string(value).unwrap_or_default(),
     }
 }
 
@@ -145,7 +143,7 @@ pub fn aes_encrypt_pkcs7(key: &[u8], iv: &[u8], plain: &[u8]) -> Result<Vec<u8>>
 }
 
 pub fn aes_decrypt_pkcs7(key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>> {
-    if ciphertext.is_empty() || ciphertext.len() % 16 != 0 {
+    if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(16) {
         return Err(Error::Crypto("AES-CBC 密文长度不是 16 的整数倍".into()));
     }
     match key.len() {
@@ -214,8 +212,8 @@ pub fn rsa_raw_hex(pem: &str, msg: &[u8]) -> Result<String> {
 pub fn playlist_aes_encrypt(plain: &[u8]) -> (String, String) {
     let key = random_alnum(6, b"abcdefghijklmnopqrstuvwxyz0123456789");
     let digest = md5_hex(key.as_bytes());
-    let aes_key = digest[..16].as_bytes();
-    let iv = digest[16..32].as_bytes();
+    let aes_key = &digest.as_bytes()[..16];
+    let iv = &digest.as_bytes()[16..32];
     let encrypted = aes_encrypt_pkcs7(aes_key, iv, plain).expect("16-byte AES key is valid");
     (key, B64.encode(encrypted))
 }
@@ -224,32 +222,28 @@ pub fn playlist_aes_encrypt(plain: &[u8]) -> (String, String) {
 pub fn decrypt_register_response(raw: &[u8], short_key: &str) -> Result<Vec<u8>> {
     let is_json = |b: &[u8]| serde_json::from_slice::<Value>(b).is_ok();
     let text = std::str::from_utf8(raw).ok().map(str::trim);
-    if let Some(t) = text.filter(|t| t.starts_with('{')) {
-        if is_json(t.as_bytes()) {
-            return Ok(t.as_bytes().to_vec());
-        }
+    if let Some(t) = text.filter(|t| t.starts_with('{'))
+        && is_json(t.as_bytes())
+    {
+        return Ok(t.as_bytes().to_vec());
     }
     let digest = md5_hex(short_key.as_bytes());
-    let aes_key = digest[..16].as_bytes();
-    let iv = digest[16..32].as_bytes();
+    let aes_key = &digest.as_bytes()[..16];
+    let iv = &digest.as_bytes()[16..32];
     // 优先识别 base64 文本，避免 base64 文本长度恰为 16 倍数时被误当二进制密文试解。
-    if let Some(t) = text {
-        if let Ok(decoded) = B64.decode(t.as_bytes()) {
-            if decoded.len() % 16 == 0 {
-                if let Ok(pt) = aes_decrypt_pkcs7(aes_key, iv, &decoded) {
-                    if is_json(&pt) {
-                        return Ok(pt);
-                    }
-                }
-            }
-        }
+    if let Some(t) = text
+        && let Ok(decoded) = B64.decode(t.as_bytes())
+        && decoded.len() % 16 == 0
+        && let Ok(pt) = aes_decrypt_pkcs7(aes_key, iv, &decoded)
+        && is_json(&pt)
+    {
+        return Ok(pt);
     }
-    if raw.len() % 16 == 0 {
-        if let Ok(pt) = aes_decrypt_pkcs7(aes_key, iv, raw) {
-            if is_json(&pt) {
-                return Ok(pt);
-            }
-        }
+    if raw.len().is_multiple_of(16)
+        && let Ok(pt) = aes_decrypt_pkcs7(aes_key, iv, raw)
+        && is_json(&pt)
+    {
+        return Ok(pt);
     }
     Err(Error::Crypto(
         "设备注册响应解密失败（非明文 JSON、base64 AES 或二进制 AES 密文）".into(),
@@ -354,10 +348,7 @@ mod tests {
 
     #[test]
     fn mid_is_decimal_md5() {
-        assert_eq!(
-            mid_from_guid(""),
-            "281949768489412648962353822266799178366"
-        );
+        assert_eq!(mid_from_guid(""), "281949768489412648962353822266799178366");
         assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
     }
 
@@ -378,12 +369,8 @@ mod tests {
         assert_eq!(k.len(), 6);
         assert!(!body_b64.is_empty());
         let digest = md5_hex(k.as_bytes());
-        let enc = aes_encrypt_pkcs7(
-            digest[..16].as_bytes(),
-            digest[16..32].as_bytes(),
-            body,
-        )
-        .unwrap();
+        let enc =
+            aes_encrypt_pkcs7(&digest.as_bytes()[..16], &digest.as_bytes()[16..32], body).unwrap();
         assert_eq!(decrypt_register_response(&enc, &k).unwrap(), body);
         assert_eq!(
             decrypt_register_response(B64.encode(&enc).as_bytes(), &k).unwrap(),
@@ -408,7 +395,10 @@ mod tests {
     fn rsa_raw_left_pads_and_pkcs1_decryptable_shape() {
         let raw = rsa_raw_hex(crate::platform::STANDARD_RSA_PEM, b"{\"a\":1}").unwrap();
         assert_eq!(raw.len(), 256);
-        assert!(raw.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase()));
+        assert!(
+            raw.chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase())
+        );
         let pk = rsa_pkcs1_hex(crate::platform::STANDARD_RSA_PEM, b"{\"a\":1}").unwrap();
         assert_eq!(pk.len(), 256);
     }

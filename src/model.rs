@@ -100,7 +100,8 @@ impl Song {
                 loose_u64(v.get("SongID"))
             }
         };
-        let mut album_audio_id = loose_u64(v.get("AlbumAudioID").or_else(|| v.get("album_audio_id")));
+        let mut album_audio_id =
+            loose_u64(v.get("AlbumAudioID").or_else(|| v.get("album_audio_id")));
         if album_audio_id == 0 {
             album_audio_id = mix_song_id;
         }
@@ -230,10 +231,10 @@ impl Song {
                 self.cover_url = Some(cover);
             }
         }
-        if let Some(base) = item.get("base") {
-            if self.title.is_empty() {
-                self.title = loose_str(base.get("audio_name"));
-            }
+        if let Some(base) = item.get("base")
+            && self.title.is_empty()
+        {
+            self.title = loose_str(base.get("audio_name"));
         }
     }
 

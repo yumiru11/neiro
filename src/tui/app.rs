@@ -181,11 +181,10 @@ async fn run_loop_inner(
 
     let loop_res: Result<()> = async {
         loop {
-            if !app.login_busy {
-                if let Some(tok) = rt.login_cancel.take() {
+            if !app.login_busy
+                && let Some(tok) = rt.login_cancel.take() {
                     tok.cancel();
                 }
-            }
             if app.should_quit {
                 app.cancel_all_tasks();
                 break;

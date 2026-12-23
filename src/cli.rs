@@ -1,15 +1,13 @@
 //! 命令行参数定义与 CLI 子命令实现。
 
 use crate::api::{KugouClient, QrEvent};
-use crate::config::{
-    AppConfig, ChannelMode, NerdFontMode, OutputFormat, default_session_path,
-};
+use crate::config::{AppConfig, ChannelMode, NerdFontMode, OutputFormat, default_session_path};
 use crate::downloader::{DownloadEvent, JobOverrides, download_one, summary_from_results};
 use crate::error::{Error, Result};
 use crate::model::QualityAccess;
 use crate::platform::Platform;
-use crate::quality::QualitySelection;
 use crate::qr::{render_qr_ansi, save_qr_png};
+use crate::quality::QualitySelection;
 use crate::session::SessionStore;
 use clap::{Args, Parser, Subcommand};
 use futures_util::StreamExt;
@@ -154,9 +152,7 @@ impl DownloadFlags {
             cfg.bitrate = b.clone();
         }
         if let Some(ch) = &self.channels {
-            cfg.channels = ch
-                .parse::<ChannelMode>()
-                .map_err(Error::InvalidArgument)?;
+            cfg.channels = ch.parse::<ChannelMode>().map_err(Error::InvalidArgument)?;
         }
         if self.strict {
             cfg.strict = true;
@@ -322,9 +318,7 @@ pub fn prepare_context(global: &GlobalArgs, extra: Option<&DownloadFlags>) -> Re
     cfg.platform = platform;
     cfg.apply_env_and_overrides(&global.endpoints, global.proxy.as_deref())?;
     if let Some(nf) = &global.nerd_font {
-        cfg.nerd_font = nf
-            .parse::<NerdFontMode>()
-            .map_err(Error::InvalidArgument)?;
+        cfg.nerd_font = nf.parse::<NerdFontMode>().map_err(Error::InvalidArgument)?;
     }
     if let Some(flags) = extra {
         flags.apply_to(&mut cfg)?;
@@ -392,9 +386,15 @@ pub async fn run_cli(cli: Cli) -> Result<i32> {
         Some(Command::Logout) => {
             let cleared = ctx.session.clear_platform(ctx.platform)?;
             if cleared {
-                println!("已退出 {} 的登录（token/userid 已清除，设备指纹保留）。", ctx.platform.app_name());
+                println!(
+                    "已退出 {} 的登录（token/userid 已清除，设备指纹保留）。",
+                    ctx.platform.app_name()
+                );
             } else {
-                println!("当前平台（{}）本来就没有登录凭证。", ctx.platform.app_name());
+                println!(
+                    "当前平台（{}）本来就没有登录凭证。",
+                    ctx.platform.app_name()
+                );
             }
             Ok(0)
         }
@@ -410,7 +410,10 @@ pub async fn run_cli(cli: Cli) -> Result<i32> {
                 let _ = client.enrich_kmr(&mut songs).await;
             }
             if json {
-                println!("{}", serde_json::to_string_pretty(&songs).unwrap_or_default());
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&songs).unwrap_or_default()
+                );
             } else {
                 print_songs(&songs);
             }
@@ -423,7 +426,14 @@ pub async fn run_cli(cli: Cli) -> Result<i32> {
             duration,
             json,
         }) => {
-            let song = resolve_one_by_query_or_hash(&client, &query.join(" "), hash.as_deref(), album_id, duration).await?;
+            let song = resolve_one_by_query_or_hash(
+                &client,
+                &query.join(" "),
+                hash.as_deref(),
+                album_id,
+                duration,
+            )
+            .await?;
             let membership = client.union_vip().await.ok();
             let access = client.privilege(&song, membership.as_ref()).await?;
             if json {
@@ -434,7 +444,11 @@ pub async fn run_cli(cli: Cli) -> Result<i32> {
                 });
                 println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
             } else {
-                print_privilege(&song, &access, membership.as_ref().map(|m| m.label()).as_deref());
+                print_privilege(
+                    &song,
+                    &access,
+                    membership.as_ref().map(|m| m.label()).as_deref(),
+                );
             }
             Ok(0)
         }
@@ -446,7 +460,22 @@ pub async fn run_cli(cli: Cli) -> Result<i32> {
             limit,
             dry_run,
             flags,
-        }) => cmd_download(&ctx, &client, query, hash, &index, all, limit, dry_run, &flags).await,
+        }) => {
+            cmd_download(
+                &ctx,
+                &client,
+                DownloadTargets {
+                    query,
+                    hashes: hash,
+                    index_spec: index,
+                    all,
+                    limit,
+                    dry_run,
+                },
+                &flags,
+            )
+            .await
+        }
         Some(Command::InitConfig { path, force }) => {
             let target = path.unwrap_or_else(crate::config::default_config_path);
             if target.exists() && !force {
@@ -494,11 +523,11 @@ async fn cmd_login(
                     Ok(blocks) => println!("\n{blocks}"),
                     Err(e) => eprintln!("终端二维码渲染失败：{e}"),
                 }
-                if let Some(p) = qr_png_owned.as_deref() {
-                    if save_qr_png(&url, p).is_ok() {
-                        saved_png = true;
-                        println!("二维码 PNG 已保存到：{}", p.display());
-                    }
+                if let Some(p) = qr_png_owned.as_deref()
+                    && save_qr_png(&url, p).is_ok()
+                {
+                    saved_png = true;
+                    println!("二维码 PNG 已保存到：{}", p.display());
                 }
                 let _ = saved_png;
             }
@@ -523,7 +552,12 @@ async fn cmd_login(
     Ok(())
 }
 
-async fn cmd_status(client: &KugouClient, ctx: &CliContext, offline: bool, json: bool) -> Result<i32> {
+async fn cmd_status(
+    client: &KugouClient,
+    ctx: &CliContext,
+    offline: bool,
+    json: bool,
+) -> Result<i32> {
     let sess = client.session.snapshot(ctx.platform)?;
     let membership = if offline || !sess.is_logged_in() {
         None
@@ -544,13 +578,34 @@ async fn cmd_status(client: &KugouClient, ctx: &CliContext, offline: bool, json:
         println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
         return Ok(0);
     }
-    println!("平台身份     : {}（appid={}）", ctx.platform.app_name(), ctx.platform.appid());
-    println!("会话文件     : {}（0600，按平台隔离）", ctx.session_path.display());
-    println!("登录状态     : {}", if sess.is_logged_in() { "已登录" } else { "未登录（可匿名搜索/下载免费资源）" });
+    println!(
+        "平台身份     : {}（appid={}）",
+        ctx.platform.app_name(),
+        ctx.platform.appid()
+    );
+    println!(
+        "会话文件     : {}（0600，按平台隔离）",
+        ctx.session_path.display()
+    );
+    println!(
+        "登录状态     : {}",
+        if sess.is_logged_in() {
+            "已登录"
+        } else {
+            "未登录（可匿名搜索/下载免费资源）"
+        }
+    );
     if sess.is_logged_in() {
         println!("userid       : {}", sess.userid);
     }
-    println!("设备 dfid    : {}", if sess.dfid.is_empty() { "未注册（匿名请求以 '-' 发送）" } else { "已获取并持久化" });
+    println!(
+        "设备 dfid    : {}",
+        if sess.dfid.is_empty() {
+            "未注册（匿名请求以 '-' 发送）"
+        } else {
+            "已获取并持久化"
+        }
+    );
     if let Some(m) = &membership {
         println!("会员状态     : {}", m.label());
     } else if sess.is_logged_in() && !offline {
@@ -583,7 +638,11 @@ async fn resolve_one_by_query_or_hash(
         .ok_or_else(|| Error::InvalidArgument(format!("未搜索到与「{query}」相关的歌曲")))
 }
 
-async fn fetch_song_by_hash(client: &KugouClient, hash: &str, album_id: u64) -> Result<crate::model::Song> {
+async fn fetch_song_by_hash(
+    client: &KugouClient,
+    hash: &str,
+    album_id: u64,
+) -> Result<crate::model::Song> {
     let mut song = crate::model::Song {
         hash: hash.trim().to_string(),
         hashes: std::collections::BTreeMap::new(),
@@ -603,48 +662,72 @@ async fn fetch_song_by_hash(client: &KugouClient, hash: &str, album_id: u64) -> 
     // 通过权益接口补充 128 hash 对应的真实曲名/歌手/专辑信息
     if let Ok(val) = client
         .send_json(
-            crate::api::ApiRequest::post(crate::api::Service::Gateway, "/v2/get_res_privilege/lite")
-                .json_body(&{
-                    let mut b = crate::quality::privilege_body(&song);
-                    if let Some(obj) = b.as_object_mut() {
-                        obj.insert("appid".into(), serde_json::json!(client.platform().appid()));
-                        obj.insert("clientver".into(), serde_json::json!(client.platform().clientver()));
-                    }
-                    b
-                })?
-                .router("media.store.kugou.com"),
+            crate::api::ApiRequest::post(
+                crate::api::Service::Gateway,
+                "/v2/get_res_privilege/lite",
+            )
+            .json_body(&{
+                let mut b = crate::quality::privilege_body(&song);
+                if let Some(obj) = b.as_object_mut() {
+                    obj.insert("appid".into(), serde_json::json!(client.platform().appid()));
+                    obj.insert(
+                        "clientver".into(),
+                        serde_json::json!(client.platform().clientver()),
+                    );
+                }
+                b
+            })?
+            .router("media.store.kugou.com"),
         )
         .await
-    {
-        if let Some(item) = val
+        && let Some(item) = val
             .get("data")
             .and_then(|v| v.as_array())
             .and_then(|a| a.first())
+    {
+        let name = item
+            .get("name")
+            .map(|v| crate::model::loose_str(Some(v)))
+            .unwrap_or_default();
+        let singer = item
+            .get("singername")
+            .map(|v| crate::model::loose_str(Some(v)))
+            .unwrap_or_default();
+        let album = item
+            .get("albumname")
+            .map(|v| crate::model::loose_str(Some(v)))
+            .unwrap_or_default();
+        if !name.is_empty() {
+            song.title = name;
+        }
+        if !singer.is_empty() {
+            song.artist = singer;
+        }
+        if !album.is_empty() {
+            song.album = album;
+        }
+        if let Some(aid) = item
+            .get("album_id")
+            .map(|v| crate::model::loose_u64(Some(v)))
+            .filter(|&v| v != 0)
         {
-            let name = item.get("name").map(|v| crate::model::loose_str(Some(v))).unwrap_or_default();
-            let singer = item.get("singername").map(|v| crate::model::loose_str(Some(v))).unwrap_or_default();
-            let album = item.get("albumname").map(|v| crate::model::loose_str(Some(v))).unwrap_or_default();
-            if !name.is_empty() {
-                song.title = name;
-            }
-            if !singer.is_empty() {
-                song.artist = singer;
-            }
-            if !album.is_empty() {
-                song.album = album;
-            }
-            if let Some(aid) = item.get("album_id").map(|v| crate::model::loose_u64(Some(v))).filter(|&v| v != 0) {
-                song.album_id = aid;
-            }
-            if let Some(aaid) = item.get("album_audio_id").map(|v| crate::model::loose_u64(Some(v))).filter(|&v| v != 0) {
-                song.album_audio_id = aaid;
-                song.mix_song_id = aaid;
-            }
-            if song.cover_url.is_none() {
-                if let Some(img) = item.pointer("/info/image").map(|v| crate::model::loose_str(Some(v))).filter(|s| s.starts_with("http")) {
-                    song.cover_url = Some(img);
-                }
-            }
+            song.album_id = aid;
+        }
+        if let Some(aaid) = item
+            .get("album_audio_id")
+            .map(|v| crate::model::loose_u64(Some(v)))
+            .filter(|&v| v != 0)
+        {
+            song.album_audio_id = aaid;
+            song.mix_song_id = aaid;
+        }
+        if song.cover_url.is_none()
+            && let Some(img) = item
+                .pointer("/info/image")
+                .map(|v| crate::model::loose_str(Some(v)))
+                .filter(|s| s.starts_with("http"))
+        {
+            song.cover_url = Some(img);
         }
     }
     Ok(song)
@@ -656,7 +739,11 @@ fn print_songs(songs: &[crate::model::Song]) {
         return;
     }
     for (i, s) in songs.iter().enumerate() {
-        let dur = format!("{}:{:02}", s.duration_ms / 60_000, (s.duration_ms / 1000) % 60);
+        let dur = format!(
+            "{}:{:02}",
+            s.duration_ms / 60_000,
+            (s.duration_ms / 1000) % 60
+        );
         let album = if s.album.is_empty() { "-" } else { &s.album };
         println!(
             "{:>2}. {} - {}  [{}]  专辑：{}  mix_id={}",
@@ -704,7 +791,9 @@ fn print_privilege(
             it.note
         );
     }
-    println!("\n说明：预检仅供参考（实测存在预检 privilege!=0 但直链可取的情况），最终以取链与下载后 ffprobe 校验为准。");
+    println!(
+        "\n说明：预检仅供参考（实测存在预检 privilege!=0 但直链可取的情况），最终以取链与下载后 ffprobe 校验为准。"
+    );
 }
 
 pub fn parse_indices(spec: &str) -> Result<Vec<usize>> {
@@ -715,16 +804,26 @@ pub fn parse_indices(spec: &str) -> Result<Vec<usize>> {
             continue;
         }
         if let Some((a, b)) = p.split_once('-') {
-            let start: usize = a.trim().parse().map_err(|_| Error::InvalidArgument(format!("无效的序号区间 `{p}`")))?;
-            let end: usize = b.trim().parse().map_err(|_| Error::InvalidArgument(format!("无效的序号区间 `{p}`")))?;
+            let start: usize = a
+                .trim()
+                .parse()
+                .map_err(|_| Error::InvalidArgument(format!("无效的序号区间 `{p}`")))?;
+            let end: usize = b
+                .trim()
+                .parse()
+                .map_err(|_| Error::InvalidArgument(format!("无效的序号区间 `{p}`")))?;
             if start == 0 || end < start || end - start > 200 {
-                return Err(Error::InvalidArgument(format!("序号区间必须满足 1 <= 起 <= 止 且跨度 <= 200：{p}")));
+                return Err(Error::InvalidArgument(format!(
+                    "序号区间必须满足 1 <= 起 <= 止 且跨度 <= 200：{p}"
+                )));
             }
             for n in start..=end {
                 out.push(n);
             }
         } else {
-            let n: usize = p.parse().map_err(|_| Error::InvalidArgument(format!("无效序号 `{p}`")))?;
+            let n: usize = p
+                .parse()
+                .map_err(|_| Error::InvalidArgument(format!("无效序号 `{p}`")))?;
             if n == 0 {
                 return Err(Error::InvalidArgument("搜索结果序号从 1 开始".into()));
             }
@@ -739,32 +838,49 @@ pub fn parse_indices(spec: &str) -> Result<Vec<usize>> {
     Ok(out)
 }
 
-async fn cmd_download(
-    ctx: &CliContext,
-    client: &KugouClient,
+struct DownloadTargets {
     query: Vec<String>,
     hashes: Vec<String>,
-    index_spec: &str,
+    index_spec: String,
     all: bool,
     limit: Option<u32>,
     dry_run: bool,
+}
+
+async fn cmd_download(
+    ctx: &CliContext,
+    client: &KugouClient,
+    targets: DownloadTargets,
     flags: &DownloadFlags,
 ) -> Result<i32> {
+    let DownloadTargets {
+        query,
+        hashes,
+        index_spec,
+        all,
+        limit,
+        dry_run,
+    } = targets;
     let mut songs: Vec<crate::model::Song> = Vec::new();
     if !hashes.is_empty() {
         if !query.is_empty() {
-            return Err(Error::InvalidArgument("--hash 与关键词搜索下载不能同时使用".into()));
+            return Err(Error::InvalidArgument(
+                "--hash 与关键词搜索下载不能同时使用".into(),
+            ));
         }
         for h in hashes {
             songs.push(fetch_song_by_hash(client, &h, 0).await?);
         }
     } else {
         if query.is_empty() {
-            return Err(Error::InvalidArgument("请提供搜索关键词，或使用 --hash <HASH> 指定资源".into()));
+            return Err(Error::InvalidArgument(
+                "请提供搜索关键词，或使用 --hash <HASH> 指定资源".into(),
+            ));
         }
-        let indices = parse_indices(index_spec)?;
+        let indices = parse_indices(&index_spec)?;
         let max_idx = indices.iter().copied().max().unwrap_or(1);
-        let page_size = limit.unwrap_or((max_idx.max(10)).min(50) as u32).max(max_idx as u32).min(50);
+        let default_size = (max_idx.clamp(10, 50)) as u32;
+        let page_size = limit.unwrap_or(default_size).max(max_idx as u32).min(50);
         let found = client.search(&query.join(" "), 1, page_size).await?;
         if found.is_empty() {
             return Err(Error::InvalidArgument("搜索无结果".into()));
@@ -787,7 +903,11 @@ async fn cmd_download(
     println!(
         "平台：{}  输出目录：{}  格式：{}  音质：{}",
         ctx.platform.app_name(),
-        flags.output_dir.as_deref().unwrap_or(&ctx.cfg.output_dir).display(),
+        flags
+            .output_dir
+            .as_deref()
+            .unwrap_or(&ctx.cfg.output_dir)
+            .display(),
         match flags.format.unwrap_or(ctx.cfg.format) {
             OutputFormat::Mp3 => "MP3",
             OutputFormat::Flac => "FLAC",
@@ -800,7 +920,11 @@ async fn cmd_download(
         for song in &songs {
             let membership = client.union_vip().await.ok();
             let access = client.privilege(song, membership.as_ref()).await?;
-            print_privilege(song, &access, membership.as_ref().map(|m| m.label()).as_deref());
+            print_privilege(
+                song,
+                &access,
+                membership.as_ref().map(|m| m.label()).as_deref(),
+            );
             let sel: QualitySelection = flags
                 .quality
                 .as_deref()
@@ -862,8 +986,7 @@ async fn cmd_download(
 
     let task_futures: Vec<_> = songs
         .into_iter()
-        .enumerate()
-        .map(|(_i, song)| {
+        .map(|song| {
             let mut ov = base_ov.clone();
             ov.track_no = song_album_index(&song);
             let tc = &task_client;
@@ -889,10 +1012,26 @@ async fn cmd_download(
                             label,
                             out.path.display(),
                             out.actual_quality_label,
-                            if out.transcoded { "已转码" } else { "原编码直出" },
-                            if out.tags_written { "已写入" } else { "未写入" },
-                            if out.lyrics_embedded { "已内嵌" } else { "无" },
-                            if out.cover_embedded { "已内嵌" } else { "无" },
+                            if out.transcoded {
+                                "已转码"
+                            } else {
+                                "原编码直出"
+                            },
+                            if out.tags_written {
+                                "已写入"
+                            } else {
+                                "未写入"
+                            },
+                            if out.lyrics_embedded {
+                                "已内嵌"
+                            } else {
+                                "无"
+                            },
+                            if out.cover_embedded {
+                                "已内嵌"
+                            } else {
+                                "无"
+                            },
                         );
                         for w in &out.warnings {
                             println!("    提示：{w}");
@@ -919,13 +1058,15 @@ async fn cmd_download(
         summary.cancelled.len(),
         total_tasks
     );
-    Ok(if summary.failed.is_empty() && summary.cancelled.is_empty() {
-        0
-    } else if summary.failed.is_empty() {
-        130
-    } else {
-        1
-    })
+    Ok(
+        if summary.failed.is_empty() && summary.cancelled.is_empty() {
+            0
+        } else if summary.failed.is_empty() {
+            130
+        } else {
+            1
+        },
+    )
 }
 
 fn song_album_index(song: &crate::model::Song) -> Option<u32> {
@@ -939,7 +1080,12 @@ struct LastProgressState {
     last_pct: i32,
 }
 
-fn print_cli_progress(label: &str, ev: DownloadEvent, multi: bool, state: &Arc<std::sync::Mutex<LastProgressState>>) {
+fn print_cli_progress(
+    label: &str,
+    ev: DownloadEvent,
+    multi: bool,
+    state: &Arc<std::sync::Mutex<LastProgressState>>,
+) {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     match ev {
         DownloadEvent::Stage(s) => {
@@ -953,7 +1099,11 @@ fn print_cli_progress(label: &str, ev: DownloadEvent, multi: bool, state: &Arc<s
                 }
             }
         }
-        DownloadEvent::Bytes { downloaded, total, speed_bps } => {
+        DownloadEvent::Bytes {
+            downloaded,
+            total,
+            speed_bps,
+        } => {
             if let Some(t) = total.filter(|t| *t > 0) {
                 let pct = ((downloaded.min(t) * 100 / t) as i32).min(100);
                 let step = pct / (if multi { 25 } else { 1 });

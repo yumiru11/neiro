@@ -13,19 +13,15 @@ use crate::crypto::{
 };
 use crate::error::{Error, Result, safe_endpoint, summarize_api_json, truncate_chars};
 use crate::lyric::krc_to_lrc;
-use crate::model::{
-    AccountVipStatus, QualityAccess, Song, loose_i64, loose_str, loose_u64,
-};
+use crate::model::{AccountVipStatus, QualityAccess, Song, loose_i64, loose_str, loose_u64};
 use crate::platform::{Platform, SRCAPPID, USER_AGENT};
-use crate::quality::{parse_account_vip, parse_privilege, privilege_body};
 use crate::qr::qr_login_url;
+use crate::quality::{parse_account_vip, parse_privilege, privilege_body};
 use crate::session::{PlatformSession, SessionStore};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use reqwest::header::{
-    CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT as HEADER_UA,
-};
 use reqwest::Method;
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT as HEADER_UA};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -155,7 +151,8 @@ impl ApiRequest {
     }
 
     pub fn header(mut self, key: &str, value: &str) -> Self {
-        self.extra_headers.push((key.to_string(), value.to_string()));
+        self.extra_headers
+            .push((key.to_string(), value.to_string()));
         self
     }
 
@@ -268,7 +265,11 @@ impl KugouClient {
             (Service::Gateway, &ov.gateway, "KGDL_ENDPOINT_GATEWAY"),
             (Service::Login, &ov.login, "KGDL_ENDPOINT_LOGIN"),
             (Service::QrLogin, &ov.qr_login, "KGDL_ENDPOINT_QR_LOGIN"),
-            (Service::UserService, &ov.user_service, "KGDL_ENDPOINT_USER_SERVICE"),
+            (
+                Service::UserService,
+                &ov.user_service,
+                "KGDL_ENDPOINT_USER_SERVICE",
+            ),
             (Service::Lyrics, &ov.lyrics, "KGDL_ENDPOINT_LYRICS"),
             (Service::Vip, &ov.vip, "KGDL_ENDPOINT_VIP"),
             (Service::Cover, &ov.cover, "KGDL_ENDPOINT_COVER"),
@@ -276,10 +277,10 @@ impl KugouClient {
         for (service, opt, env_key) in map {
             if let Some(url) = opt {
                 bases.insert(service, url.trim_end_matches('/').to_string());
-            } else if let Ok(url) = std::env::var(env_key) {
-                if !url.trim().is_empty() {
-                    bases.insert(service, url.trim_end_matches('/').to_string());
-                }
+            } else if let Ok(url) = std::env::var(env_key)
+                && !url.trim().is_empty()
+            {
+                bases.insert(service, url.trim_end_matches('/').to_string());
             }
         }
         // 初始化一次会话快照（确保设备身份已持久化）
@@ -328,7 +329,10 @@ impl KugouClient {
     }
 
     pub fn base_url(&self, service: Service) -> &str {
-        self.bases.get(&service).map(String::as_str).unwrap_or(service.default_base())
+        self.bases
+            .get(&service)
+            .map(String::as_str)
+            .unwrap_or(service.default_base())
     }
 
     pub fn body_idle_timeout(&self) -> Duration {
@@ -431,9 +435,8 @@ impl KugouClient {
         builder = builder.headers(headers);
         for (k, v) in &req.extra_headers {
             builder = builder.header(
-                HeaderName::from_bytes(k.as_bytes()).map_err(|_| {
-                    Error::InvalidArgument(format!("非法请求头名称：{k}"))
-                })?,
+                HeaderName::from_bytes(k.as_bytes())
+                    .map_err(|_| Error::InvalidArgument(format!("非法请求头名称：{k}")))?,
                 header_value(v)?,
             );
         }
@@ -463,15 +466,14 @@ impl KugouClient {
         let mut cookie_dfid: Option<String> = None;
         let mut cookie_t1: Option<String> = None;
         for val in headers.get_all("set-cookie").iter() {
-            if let Ok(s) = val.to_str() {
-                if let Some(first) = s.split(';').next() {
-                    if let Some((k, v)) = first.trim().split_once('=') {
-                        if k == "dfid" && v.len() >= 6 && v != "-" {
-                            cookie_dfid = Some(v.to_string());
-                        } else if k == "t1" && !v.is_empty() {
-                            cookie_t1 = Some(v.to_string());
-                        }
-                    }
+            if let Ok(s) = val.to_str()
+                && let Some(first) = s.split(';').next()
+                && let Some((k, v)) = first.trim().split_once('=')
+            {
+                if k == "dfid" && v.len() >= 6 && v != "-" {
+                    cookie_dfid = Some(v.to_string());
+                } else if k == "t1" && !v.is_empty() {
+                    cookie_t1 = Some(v.to_string());
                 }
             }
         }
@@ -605,19 +607,18 @@ impl KugouClient {
             .raw_body(body_b64.into_bytes(), "application/json; charset=utf-8")
             .check_business(false);
         let raw = self.send(req).await?;
-        if raw.bytes.iter().take(32).all(|b| b.is_ascii()) {
-            if let Ok(v) = serde_json::from_slice::<Value>(&raw.bytes) {
-                let ec = v.get("error_code").map(|v| loose_i64(Some(v))).unwrap_or(0);
-                if ec == 20028 {
-                    return Err(Error::SsaRequired("设备注册接口返回需要安全验证（20028）".into()));
-                }
+        if raw.bytes.iter().take(32).all(|b| b.is_ascii())
+            && let Ok(v) = serde_json::from_slice::<Value>(&raw.bytes)
+        {
+            let ec = v.get("error_code").map(|v| loose_i64(Some(v))).unwrap_or(0);
+            if ec == 20028 {
+                return Err(Error::SsaRequired(
+                    "设备注册接口返回需要安全验证（20028）".into(),
+                ));
             }
         }
         let dec = decrypt_register_response(&raw.bytes, &short_key).map_err(|e| {
-            Error::Crypto(format!(
-                "设备注册响应解密失败（HTTP {}）：{e}",
-                raw.status
-            ))
+            Error::Crypto(format!("设备注册响应解密失败（HTTP {}）：{e}", raw.status))
         })?;
         let val: Value = serde_json::from_slice(&dec).map_err(|_| {
             Error::Crypto(format!(
@@ -625,10 +626,13 @@ impl KugouClient {
                 truncate_chars(&safe_text_preview(&dec), 120)
             ))
         })?;
-        if let Some(ec) = val.get("error_code").map(|v| loose_i64(Some(v))).filter(|&ec| ec != 0) {
-            if ec == 20028 {
-                return Err(Error::SsaRequired("设备注册返回 error_code=20028".into()));
-            }
+        if let Some(ec) = val
+            .get("error_code")
+            .map(|v| loose_i64(Some(v)))
+            .filter(|&ec| ec != 0)
+            && ec == 20028
+        {
+            return Err(Error::SsaRequired("设备注册返回 error_code=20028".into()));
         }
         let dfid = val
             .pointer("/data/dfid")
@@ -641,7 +645,8 @@ impl KugouClient {
                 message: summarize_api_json(&val),
             });
         }
-        self.session.update(self.platform, |s| s.dfid = dfid.clone())?;
+        self.session
+            .update(self.platform, |s| s.dfid = dfid.clone())?;
         Ok(dfid)
     }
 
@@ -740,8 +745,8 @@ impl KugouClient {
             match self.qr_check(&qr.key).await {
                 Ok(st) => {
                     consecutive_errors = 0;
-                    let changed = last_state.as_ref() != Some(&st)
-                        || matches!(st, QrStatus::Success { .. });
+                    let changed =
+                        last_state.as_ref() != Some(&st) || matches!(st, QrStatus::Success { .. });
                     if changed {
                         let msg = match &st {
                             QrStatus::Expired => "二维码已过期",
@@ -800,11 +805,17 @@ impl KugouClient {
         let now_ms = now_millis();
         let now_s = now_ms / 1000;
         let aes = SessionAes::random();
-        let p3_plain = format!("{{\"clienttime\":{now_s},\"token\":{}}}", serde_json::to_string(&sess.token).unwrap_or_default());
+        let p3_plain = format!(
+            "{{\"clienttime\":{now_s},\"token\":{}}}",
+            serde_json::to_string(&sess.token).unwrap_or_default()
+        );
         let (p3_key, p3_iv) = self.platform.p3_aes();
         let p3 = fixed_aes256_encrypt_hex(p3_plain.as_bytes(), p3_key, p3_iv)?;
         let params_ct = aes.encrypt_hex(b"{}")?;
-        let pk_plain = format!("{{\"clienttime_ms\":{now_ms},\"key\":\"{}\"}}", aes.temp_key);
+        let pk_plain = format!(
+            "{{\"clienttime_ms\":{now_ms},\"key\":\"{}\"}}",
+            aes.temp_key
+        );
         let pk = rsa_raw_hex(self.platform.rsa_pem(), pk_plain.as_bytes())?;
 
         let mut body = json!({
@@ -818,14 +829,8 @@ impl KugouClient {
             "t3": "MCwwLDAsMCwwLDAsMCwwLDA=",
         });
         if self.platform == Platform::Lite {
-            let (t1k, t1iv) = (
-                "5e4ef500e9597fe004bd09a46d8add98",
-                "04bd09a46d8add98",
-            );
-            let (t2k, t2iv) = (
-                "fd14b35e3f81af3817a20ae7adae7020",
-                "17a20ae7adae7020",
-            );
+            let (t1k, t1iv) = ("5e4ef500e9597fe004bd09a46d8add98", "04bd09a46d8add98");
+            let (t2k, t2iv) = ("fd14b35e3f81af3817a20ae7adae7020", "17a20ae7adae7020");
             let t1_plain = format!("{}|{now_ms}", sess.t1);
             let t2_plain = format!(
                 "{}|0f607264fc6318a92b9e13c65db7cd3c|{}|{}|{now_ms}",
@@ -859,25 +864,25 @@ impl KugouClient {
             .or_else(|| data.get("secuParams"))
             .and_then(Value::as_str)
             .map(str::to_string);
-        if let Some(secu_hex) = secu {
-            if !secu_hex.is_empty() {
-                let plain = aes.decrypt_hex(&secu_hex)?;
-                if let Ok(dec_val) = serde_json::from_slice::<Value>(&plain) {
-                    match dec_val {
-                        Value::Object(map) => {
-                            if let Some(obj) = data.as_object_mut() {
-                                for (k, v) in map {
-                                    obj.insert(k, v);
-                                }
+        if let Some(secu_hex) = secu
+            && !secu_hex.is_empty()
+        {
+            let plain = aes.decrypt_hex(&secu_hex)?;
+            if let Ok(dec_val) = serde_json::from_slice::<Value>(&plain) {
+                match dec_val {
+                    Value::Object(map) => {
+                        if let Some(obj) = data.as_object_mut() {
+                            for (k, v) in map {
+                                obj.insert(k, v);
                             }
                         }
-                        Value::String(s) if !s.is_empty() => {
-                            if let Some(obj) = data.as_object_mut() {
-                                obj.insert("token".into(), json!(s));
-                            }
-                        }
-                        _ => {}
                     }
+                    Value::String(s) if !s.is_empty() => {
+                        if let Some(obj) = data.as_object_mut() {
+                            obj.insert("token".into(), json!(s));
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -917,7 +922,10 @@ impl KugouClient {
             .param("opt_product_types", "dvip,qvip")
             .param("product_type", "svip");
         let val = self.send_json(req).await?;
-        Ok(parse_account_vip(val.get("data").unwrap_or(&Value::Null), true))
+        Ok(parse_account_vip(
+            val.get("data").unwrap_or(&Value::Null),
+            true,
+        ))
     }
 
     // -------------------- 搜索、权益、KMR、封面 --------------------
@@ -955,7 +963,13 @@ impl KugouClient {
     pub async fn enrich_kmr(&self, songs: &mut [Song]) -> Result<usize> {
         let ids: Vec<u64> = songs
             .iter()
-            .map(|s| if s.mix_song_id != 0 { s.mix_song_id } else { s.album_audio_id })
+            .map(|s| {
+                if s.mix_song_id != 0 {
+                    s.mix_song_id
+                } else {
+                    s.album_audio_id
+                }
+            })
             .filter(|id| *id != 0)
             .take(30)
             .collect();
@@ -985,7 +999,11 @@ impl KugouClient {
                 .unwrap_or(0);
             let mut matched = false;
             for s in songs.iter_mut() {
-                let sid = if s.mix_song_id != 0 { s.mix_song_id } else { s.album_audio_id };
+                let sid = if s.mix_song_id != 0 {
+                    s.mix_song_id
+                } else {
+                    s.album_audio_id
+                };
                 if (entity != 0 && sid == entity) || (!matched && entity == 0) {
                     s.merge_kmr(item);
                     matched = true;
@@ -1039,7 +1057,10 @@ impl KugouClient {
                         .find(|item| loose_str(item.get("hash")).eq_ignore_ascii_case(&s.hash))
                         .cloned();
                     if let Some(obj) = single.as_object_mut() {
-                        obj.insert("data".into(), json!(matched.into_iter().collect::<Vec<_>>()));
+                        obj.insert(
+                            "data".into(),
+                            json!(matched.into_iter().collect::<Vec<_>>()),
+                        );
                     }
                 }
                 parse_privilege(&single, s, membership)
@@ -1052,7 +1073,9 @@ impl KugouClient {
         song: &Song,
         membership: Option<&AccountVipStatus>,
     ) -> Result<Vec<QualityAccess>> {
-        let mut v = self.privilege_batch(std::slice::from_ref(song), membership).await?;
+        let mut v = self
+            .privilege_batch(std::slice::from_ref(song), membership)
+            .await?;
         Ok(v.pop().unwrap_or_default())
     }
 
@@ -1219,7 +1242,10 @@ impl KugouClient {
             message: "播放链接接口返回非 JSON".into(),
         })?;
         // 若业务明确是风控/凭证错误，抛出对应错误以便上层处理
-        let ec = val.get("error_code").map(|v| loose_i64(Some(v))).unwrap_or(0);
+        let ec = val
+            .get("error_code")
+            .map(|v| loose_i64(Some(v)))
+            .unwrap_or(0);
         if ec == 20028 {
             return Err(Error::SsaRequired("/v5/url 返回 20028 需要安全验证".into()));
         }
@@ -1252,7 +1278,10 @@ impl KugouClient {
                 summarize_api_json(&val)
             )));
         }
-        *self.user_auth_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(auth.clone());
+        *self
+            .user_auth_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(auth.clone());
         Ok(auth)
     }
 
@@ -1276,7 +1305,10 @@ impl KugouClient {
             Ok(v) => v,
             Err(e) => {
                 // 用户级 auth 过期时清理缓存后重试一次
-                *self.user_auth_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *self
+                    .user_auth_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
                 let fresh = self.user_verify().await?;
                 let req2 = ApiRequest::get(Service::Gateway, "/v1/authorization")
                     .param("authorization", fresh)
@@ -1384,7 +1416,11 @@ impl KugouClient {
                         resource_hash,
                         q,
                         song.album_id,
-                        if song.album_audio_id != 0 { song.album_audio_id } else { 0 },
+                        if song.album_audio_id != 0 {
+                            song.album_audio_id
+                        } else {
+                            0
+                        },
                     )
                     .await
                     .map(|r| (r, false)),
@@ -1393,7 +1429,11 @@ impl KugouClient {
                         resource_hash,
                         q,
                         song.album_id,
-                        if song.album_audio_id != 0 { song.album_audio_id } else { 0 },
+                        if song.album_audio_id != 0 {
+                            song.album_audio_id
+                        } else {
+                            0
+                        },
                     )
                     .await
                     .map(|r| (r, true)),
@@ -1591,17 +1631,17 @@ impl KugouClient {
             .decode(content_b64.as_bytes())
             .map_err(|e| Error::Crypto(format!("歌词 base64 解码失败：{e}")))?;
         let contenttype = loose_i64(val.get("contenttype"));
-        if bytes.starts_with(b"krc1") || contenttype == 0 {
-            if let Ok(krc) = crate::crypto::decode_krc_payload(&bytes) {
-                let lrc = krc_to_lrc(&krc);
-                if !lrc.trim().is_empty() {
-                    return Ok(LyricDownload {
-                        lrc,
-                        is_krc: true,
-                        raw_krc: Some(krc),
-                        contenttype,
-                    });
-                }
+        if (bytes.starts_with(b"krc1") || contenttype == 0)
+            && let Ok(krc) = crate::crypto::decode_krc_payload(&bytes)
+        {
+            let lrc = krc_to_lrc(&krc);
+            if !lrc.trim().is_empty() {
+                return Ok(LyricDownload {
+                    lrc,
+                    is_krc: true,
+                    raw_krc: Some(krc),
+                    contenttype,
+                });
             }
         }
         let text = String::from_utf8(bytes)
@@ -1662,14 +1702,14 @@ fn check_business_json(endpoint: &str, status: u16, val: &Value) -> Result<()> {
             },
         });
     }
-    if let Some(st) = numeric_field(val.get("status")) {
-        if st == 0 {
-            return Err(Error::Api {
-                endpoint: endpoint.to_string(),
-                status,
-                message: summarize_api_json(val),
-            });
-        }
+    if let Some(st) = numeric_field(val.get("status"))
+        && st == 0
+    {
+        return Err(Error::Api {
+            endpoint: endpoint.to_string(),
+            status,
+            message: summarize_api_json(val),
+        });
     }
     Ok(())
 }
@@ -1687,10 +1727,10 @@ pub fn parse_playback_value(val: &Value) -> PlaybackResponse {
     let mut push_url = |v: &Value| match v {
         Value::String(s) if s.starts_with("http") => urls.push(s.trim().to_string()),
         Value::Object(o) => {
-            if let Some(Value::String(s)) = o.get("url") {
-                if s.starts_with("http") {
-                    urls.push(s.trim().to_string());
-                }
+            if let Some(Value::String(s)) = o.get("url")
+                && s.starts_with("http")
+            {
+                urls.push(s.trim().to_string());
             }
         }
         _ => {}
@@ -1719,13 +1759,17 @@ pub fn parse_playback_value(val: &Value) -> PlaybackResponse {
         .get("hash_offset")
         .or_else(|| data.get("hashOffset"))
         .or_else(|| data.get("hashOffsetMs"));
-    let has_offset = offset_val.map(|v| {
-        !v.is_null() && v.as_str() != Some("") && v.as_str() != Some("null")
-            && match v {
-                Value::Object(map) => !map.is_empty(),
-                _ => true,
-            }
-    }).unwrap_or(false);
+    let has_offset = offset_val
+        .map(|v| {
+            !v.is_null()
+                && v.as_str() != Some("")
+                && v.as_str() != Some("null")
+                && match v {
+                    Value::Object(map) => !map.is_empty(),
+                    _ => true,
+                }
+        })
+        .unwrap_or(false);
 
     PlaybackResponse {
         urls,

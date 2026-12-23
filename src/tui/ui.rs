@@ -4,8 +4,8 @@
 //! 保证深色与浅色终端主题下都可读；封面预览与二维码显式指定前景/背景 RGB，避免反色误判。
 
 use crate::config::{NerdFontMode, OutputFormat};
-use crate::model::Song;
 use crate::model::QualityAccess;
+use crate::model::Song;
 use crate::quality::{Quality, format_size};
 use crate::tui::icons::Icons;
 use crate::tui::state::{
@@ -98,10 +98,10 @@ pub fn render(f: &mut Frame<'_>, app: &App) {
         return;
     };
     render_header(f, regions.header, app, icons);
-    if app.view == ViewMode::Search {
-        if let Some(sb) = regions.search_box {
-            render_search_box(f, sb, app, icons);
-        }
+    if app.view == ViewMode::Search
+        && let Some(sb) = regions.search_box
+    {
+        render_search_box(f, sb, app, icons);
     }
     if let Some(list) = regions.list {
         match app.view {
@@ -127,7 +127,10 @@ fn render_tiny(f: &mut Frame<'_>, area: Rect, app: &App) {
             Style::default().fg(accent()).add_modifier(Modifier::BOLD),
         )),
         Line::from("窗口尺寸过小，无法安全排版"),
-        Line::from(format!("当前：{}×{}（建议 ≥80×24）", area.width, area.height)),
+        Line::from(format!(
+            "当前：{}×{}（建议 ≥80×24）",
+            area.width, area.height
+        )),
         Line::from(""),
         Line::from("请放大终端窗口；按 q 退出"),
     ];
@@ -149,7 +152,8 @@ fn render_header(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
             active
         );
         f.render_widget(
-            Paragraph::new(truncate_width(&text, area.width as usize)).style(Style::default().fg(accent())),
+            Paragraph::new(truncate_width(&text, area.width as usize))
+                .style(Style::default().fg(accent())),
             area,
         );
         return;
@@ -169,7 +173,9 @@ fn render_header(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
         ),
         Span::styled(
             "  酷狗音质下载终端",
-            Style::default().fg(Color::Reset).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::Reset)
+                .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
             format!("  {} {}", icons.music(), platform_badge(app)),
@@ -190,7 +196,11 @@ fn render_header(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
         icons.user(),
         app.vip_label,
         if app.vip_label.is_empty() { "" } else { " · " },
-        if app.mouse_capture { "捕获" } else { "可选中复制" },
+        if app.mouse_capture {
+            "捕获"
+        } else {
+            "可选中复制"
+        },
         nf_label,
     );
     let right = if state_part.is_empty() {
@@ -209,7 +219,10 @@ fn render_header(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
     } else {
         Line::from(Span::styled(right, Style::default().fg(muted())))
     };
-    f.render_widget(Paragraph::new(line), Rect::new(inner.x, inner.y, inner.width, 1));
+    f.render_widget(
+        Paragraph::new(line),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
 
     if inner.height > 1 {
         let sub = format!(
@@ -222,7 +235,10 @@ fn render_header(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
             },
             app.settings.format_short(),
             app.settings.quality_short(),
-            truncate_width(&app.settings.output_dir.display().to_string(), inner_w.saturating_sub(52)),
+            truncate_width(
+                &app.settings.output_dir.display().to_string(),
+                inner_w.saturating_sub(52)
+            ),
         );
         f.render_widget(
             Paragraph::new(truncate_width(&sub, inner_w)).style(Style::default().fg(muted())),
@@ -245,7 +261,10 @@ fn line_width(l: &Line<'_>) -> usize {
 fn render_search_box(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
     let focused = app.input_mode && app.modal.is_none();
     let title = if app.input_mode {
-        format!(" {} 搜索输入中 · Enter 搜索 · Esc 退出编辑 ", icons.search())
+        format!(
+            " {} 搜索输入中 · Enter 搜索 · Esc 退出编辑 ",
+            icons.search()
+        )
     } else {
         format!(" {} 搜索（按 / 或 i 输入） ", icons.search())
     };
@@ -263,8 +282,7 @@ fn render_search_box(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
     }
     if app.search_input.is_empty() && !app.input_mode {
         f.render_widget(
-            Paragraph::new("输入歌名、歌手或专辑关键词…")
-                .style(Style::default().fg(border_dim())),
+            Paragraph::new("输入歌名、歌手或专辑关键词…").style(Style::default().fg(border_dim())),
             Rect::new(inner.x, inner.y, inner.width, 1),
         );
         return;
@@ -273,13 +291,18 @@ fn render_search_box(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
     let avail = (inner.width as usize).saturating_sub(2);
     let (slice, cursor_col) = visible_input_slice(&app.search_input, app.cursor, avail.max(1));
     let style = if app.input_mode {
-        Style::default().fg(Color::Reset).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(Color::Reset)
+            .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(muted())
     };
     f.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(prefix, Style::default().fg(accent()).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                prefix,
+                Style::default().fg(accent()).add_modifier(Modifier::BOLD),
+            ),
             Span::styled(slice, style),
         ])),
         Rect::new(inner.x, inner.y, inner.width, 1),
@@ -340,7 +363,11 @@ fn render_search_list(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
 
     // 第 0 行：工具状态条
     let toolbar = if app.searching {
-        format!("{} 正在搜索「{}」…", icons.spinner(app.spinner_tick), app.current_query)
+        format!(
+            "{} 正在搜索「{}」…",
+            icons.spinner(app.spinner_tick),
+            app.current_query
+        )
     } else if !app.selected_keys.is_empty() {
         format!(
             "{} 已多选 {} 首（Space 增删 · Enter 导出所选 · d 直接下载 · Esc 清除）",
@@ -348,7 +375,11 @@ fn render_search_list(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
             app.selected_keys.len()
         )
     } else if let Some(err) = &app.search_error {
-        format!("{} {}", icons.cross(), truncate_width(err, inner.width.saturating_sub(4) as usize))
+        format!(
+            "{} {}",
+            icons.cross(),
+            truncate_width(err, inner.width.saturating_sub(4) as usize)
+        )
     } else {
         format!(
             "{} j/k 移动  Space 多选  Enter 参数导出  d 快速下载  Tab 详情",
@@ -374,16 +405,25 @@ fn render_search_list(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
     if app.songs.is_empty() {
         let body: Vec<Line> = if app.searching {
             vec![Line::from(Span::styled(
-                format!("{} 正在从上游检索曲库，请稍候…", icons.spinner(app.spinner_tick)),
+                format!(
+                    "{} 正在从上游检索曲库，请稍候…",
+                    icons.spinner(app.spinner_tick)
+                ),
                 Style::default().fg(accent()),
             ))]
         } else if let Some(err) = &app.search_error {
             vec![
-                Line::from(Span::styled("搜索请求失败", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD))),
+                Line::from(Span::styled(
+                    "搜索请求失败",
+                    Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                )),
                 Line::from(""),
                 Line::from(truncate_width(err, inner.width.saturating_sub(2) as usize)),
                 Line::from(""),
-                Line::from(Span::styled("按 / 修改关键词，或按 r 重试当前歌曲", Style::default().fg(muted()))),
+                Line::from(Span::styled(
+                    "按 / 修改关键词，或按 r 重试当前歌曲",
+                    Style::default().fg(muted()),
+                )),
             ]
         } else if app.current_query.is_empty() {
             welcome_lines(icons, inner.width)
@@ -394,7 +434,10 @@ fn render_search_list(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
                     Style::default().fg(Color::Yellow),
                 )),
                 Line::from(""),
-                Line::from(Span::styled("提示：尝试缩短关键词（如「歌手 歌名」），或切换 --platform 平台身份", Style::default().fg(muted()))),
+                Line::from(Span::styled(
+                    "提示：尝试缩短关键词（如「歌手 歌名」），或切换 --platform 平台身份",
+                    Style::default().fg(muted()),
+                )),
             ]
         };
         f.render_widget(
@@ -410,7 +453,9 @@ fn render_search_list(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
 
     for slot in 0..visible_rows {
         let idx = scroll + slot;
-        let Some(song) = app.songs.get(idx) else { break };
+        let Some(song) = app.songs.get(idx) else {
+            break;
+        };
         let y = rows_top + slot as u16;
         let row_area = Rect::new(inner.x, y, inner.width, 1);
         let selected = idx == app.selected;
@@ -442,7 +487,11 @@ fn render_search_list(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
         let right_w = UnicodeWidthStr::width(right_str.as_str());
         let rw = inner.width as usize;
 
-        let badge_color = if badge == "FLAC" { Color::Cyan } else { Color::Yellow };
+        let badge_color = if badge == "FLAC" {
+            Color::Cyan
+        } else {
+            Color::Yellow
+        };
         let mut spans = Vec::new();
         spans.push(Span::styled(
             pad_width(&format!("{marker}{check_str}"), prefix_w + 1),
@@ -490,7 +539,10 @@ fn render_search_list(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
                 ));
             } else {
                 spans.push(Span::styled(
-                    pad_width(&format!("{} - {}", song.title, song.display_artist()), text_w),
+                    pad_width(
+                        &format!("{} - {}", song.title, song.display_artist()),
+                        text_w,
+                    ),
                     title_style,
                 ));
             }
@@ -508,7 +560,9 @@ fn render_search_list(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
             spans.push(Span::raw(" ".repeat(rw - current_w - tail_w)));
             spans.push(Span::styled(
                 format!("{badge:>4}"),
-                Style::default().fg(badge_color).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(badge_color)
+                    .add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::styled(
                 format!(" {dur}"),
@@ -541,7 +595,12 @@ fn welcome_lines(icons: Icons, width: u16) -> Vec<Line<'static>> {
     for (k, desc) in tips {
         v.push(Line::from(vec![
             Span::raw(pad.to_string()),
-            Span::styled(format!("{k:<8}"), Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!("{k:<8}"),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::styled(desc.to_string(), Style::default().fg(Color::Gray)),
         ]));
     }
@@ -557,7 +616,12 @@ fn render_queue_list(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
     let focused = app.focus == FocusPane::List && app.modal.is_none();
     let active = app.active_task_count();
     let b = block(
-        format!(" {} 下载队列 · {} 活动 / {} 总计 ", icons.download(), active, app.queue.len()),
+        format!(
+            " {} 下载队列 · {} 活动 / {} 总计 ",
+            icons.download(),
+            active,
+            app.queue.len()
+        ),
         focused,
     );
     let inner = b.inner(area);
@@ -568,10 +632,14 @@ fn render_queue_list(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
     let hint = if app.queue.is_empty() {
         format!("{} 在搜索列表按 d 或 Enter 添加下载任务", icons.info())
     } else {
-        format!("{} x 取消/移除当前任务  X 取消全部/清理  Enter 重新设置导出", icons.info())
+        format!(
+            "{} x 取消/移除当前任务  X 取消全部/清理  Enter 重新设置导出",
+            icons.info()
+        )
     };
     f.render_widget(
-        Paragraph::new(truncate_width(&hint, inner.width as usize)).style(Style::default().fg(muted())),
+        Paragraph::new(truncate_width(&hint, inner.width as usize))
+            .style(Style::default().fg(muted())),
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
     if inner.height < 2 {
@@ -609,7 +677,9 @@ fn render_queue_list(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
 
     for slot in 0..visible {
         let idx = scroll + slot;
-        let Some(task) = app.queue.get(idx) else { break };
+        let Some(task) = app.queue.get(idx) else {
+            break;
+        };
         let y = rows_top + (slot * rh) as u16;
         let selected = idx == app.queue_selected;
         let (icon, icon_color) = match task.status {
@@ -646,7 +716,10 @@ fn render_queue_list(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
             ),
             Span::styled(format!("{icon} "), Style::default().fg(icon_color)),
             Span::styled(
-                truncate_width(&format!("{} - {}", task.song.title, task.song.display_artist()), rw.saturating_sub(24)),
+                truncate_width(
+                    &format!("{} - {}", task.song.title, task.song.display_artist()),
+                    rw.saturating_sub(24),
+                ),
                 head_style,
             ),
         ];
@@ -679,9 +752,8 @@ fn task_subline(task: &DownloadTask, _icons: Icons, max_w: usize) -> Line<'stati
             let ratio = task.progress_ratio().unwrap_or(0.0);
             let bar_w = 10usize.min(max_w / 2);
             let filled = (ratio * bar_w as f64).round() as usize;
-            let bar: String = std::iter::repeat('█')
-                .take(filled)
-                .chain(std::iter::repeat('░').take(bar_w.saturating_sub(filled)))
+            let bar: String = std::iter::repeat_n('█', filled)
+                .chain(std::iter::repeat_n('░', bar_w.saturating_sub(filled)))
                 .collect();
             let total = task
                 .total
@@ -705,12 +777,19 @@ fn task_subline(task: &DownloadTask, _icons: Icons, max_w: usize) -> Line<'stati
             Style::default().fg(Color::Green),
         )),
         TaskStatus::Failed => Line::from(Span::styled(
-            truncate_width(&task.error.clone().unwrap_or_else(|| "未知错误".into()), max_w),
+            truncate_width(
+                &task.error.clone().unwrap_or_else(|| "未知错误".into()),
+                max_w,
+            ),
             Style::default().fg(Color::Red),
         )),
         _ => Line::from(Span::styled(
             truncate_width(
-                &format!("{} · 目标 {}", task.stage, task.ov.format.extension("mp3").to_uppercase()),
+                &format!(
+                    "{} · 目标 {}",
+                    task.stage,
+                    task.ov.format.extension("mp3").to_uppercase()
+                ),
                 max_w,
             ),
             Style::default().fg(muted()),
@@ -745,7 +824,10 @@ fn truncate_line(line: Line<'static>, width: usize) -> Line<'static> {
             out.push(span);
         } else if used < width {
             let remain = width - used;
-            out.push(Span::styled(truncate_width(&span.content, remain), span.style));
+            out.push(Span::styled(
+                truncate_width(&span.content, remain),
+                span.style,
+            ));
             break;
         } else {
             break;
@@ -757,7 +839,12 @@ fn truncate_line(line: Line<'static>, width: usize) -> Line<'static> {
 fn render_detail(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
     let song_opt = app.current_song();
     let title = song_opt
-        .map(|s| truncate_width(&format!("{} - {}", s.display_artist(), s.title), (area.width / 2).max(10) as usize))
+        .map(|s| {
+            truncate_width(
+                &format!("{} - {}", s.display_artist(), s.title),
+                (area.width / 2).max(10) as usize,
+            )
+        })
         .unwrap_or_else(|| "曲目详情".to_string());
     let focused = app.focus == FocusPane::Detail && app.modal.is_none();
     let b = block(format!(" {title} "), focused);
@@ -787,12 +874,18 @@ fn render_detail(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
         let active = *tab == app.detail_tab;
         let label = format!("{icon} {}", tab.label());
         let st = if active {
-            Style::default().fg(Color::Black).bg(accent()).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(Color::Black)
+                .bg(accent())
+                .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(muted())
         };
         f.render_widget(
-            Paragraph::new(Line::from(Span::styled(pad_width(&format!(" {label}"), tab_rects[i].width as usize), st))),
+            Paragraph::new(Line::from(Span::styled(
+                pad_width(&format!(" {label}"), tab_rects[i].width as usize),
+                st,
+            ))),
             tab_rects[i],
         );
     }
@@ -802,9 +895,11 @@ fn render_detail(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
     }
     let Some(song) = song_opt else {
         f.render_widget(
-            Paragraph::new("暂无选中曲目\n\n搜索后在左侧高亮任意歌曲即可查看歌词、音质权益与封面预览。")
-                .wrap(Wrap { trim: true })
-                .style(Style::default().fg(muted())),
+            Paragraph::new(
+                "暂无选中曲目\n\n搜索后在左侧高亮任意歌曲即可查看歌词、音质权益与封面预览。",
+            )
+            .wrap(Wrap { trim: true })
+            .style(Style::default().fg(muted())),
             content_rect,
         );
         return;
@@ -855,10 +950,13 @@ fn render_lyric_tab(f: &mut Frame<'_>, area: Rect, app: &App, song: &Song, icons
                 }
             }
             if lines.len() <= 2 {
-                lines.push(Line::from(Span::styled("（歌词内容为空）", Style::default().fg(muted()))));
+                lines.push(Line::from(Span::styled(
+                    "（歌词内容为空）",
+                    Style::default().fg(muted()),
+                )));
             }
         }
-        Some(LyricPreview::Loading) | None => {
+        Some(LyricPreview::Loading) => {
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
                 format!("{} 正在匹配并校验歌词…", icons.spinner(app.spinner_tick)),
@@ -874,13 +972,30 @@ fn render_lyric_tab(f: &mut Frame<'_>, area: Rect, app: &App, song: &Song, icons
                 Style::default().fg(muted()),
             )));
         }
+        None => {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                format!("{} 尚未加载歌词（高亮停止片刻后自动匹配）", icons.info()),
+                Style::default().fg(muted()),
+            )));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "提示：移动光标切换曲目或按 r 可刷新当前曲目预览。",
+                Style::default().fg(muted()),
+            )));
+        }
         Some(LyricPreview::NotFound(msg)) => {
             lines.push(Line::from(Span::styled(
                 format!("{} 未找到可靠歌词", icons.info()),
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
             )));
             lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(truncate_width(msg, area.width as usize), Style::default().fg(muted()))));
+            lines.push(Line::from(Span::styled(
+                truncate_width(msg, area.width as usize),
+                Style::default().fg(muted()),
+            )));
             lines.push(Line::from(Span::styled(
                 "导出时会跳过歌词内嵌，但音频与曲目信息/封面仍会正常写入。",
                 Style::default().fg(muted()),
@@ -892,8 +1007,14 @@ fn render_lyric_tab(f: &mut Frame<'_>, area: Rect, app: &App, song: &Song, icons
                 Style::default().fg(Color::Red),
             )));
             lines.push(Line::from(""));
-            for chunk in chunk_str(e, area.width.saturating_sub(2) as usize).into_iter().take(6) {
-                lines.push(Line::from(Span::styled(chunk, Style::default().fg(muted()))));
+            for chunk in chunk_str(e, area.width.saturating_sub(2) as usize)
+                .into_iter()
+                .take(6)
+            {
+                lines.push(Line::from(Span::styled(
+                    chunk,
+                    Style::default().fg(muted()),
+                )));
             }
         }
     }
@@ -928,9 +1049,18 @@ fn chunk_str(s: &str, width: usize) -> Vec<String> {
     out
 }
 
-fn quality_rows_fallback(song: &Song, access: Option<&[QualityAccess]>) -> Vec<(Quality, bool, u64, String, String, bool)> {
+fn quality_rows_fallback(
+    song: &Song,
+    access: Option<&[QualityAccess]>,
+) -> Vec<(Quality, bool, u64, String, String, bool)> {
     let mut out = Vec::new();
-    let base = [Quality::Flac, Quality::High, Quality::K320, Quality::K128, Quality::Super];
+    let base = [
+        Quality::Flac,
+        Quality::High,
+        Quality::K320,
+        Quality::K128,
+        Quality::Super,
+    ];
     for q in base {
         let acc = access.and_then(|list| list.iter().find(|a| a.quality == q));
         let search_has = song.hash_for(q.as_param()).is_some();
@@ -943,7 +1073,11 @@ fn quality_rows_fallback(song: &Song, access: Option<&[QualityAccess]>) -> Vec<(
         let fmt_info = acc
             .map(|a| {
                 if a.bitrate >= 10_000 {
-                    format!("{}/{}", a.extname.to_uppercase(), format_size(a.bitrate as u64))
+                    format!(
+                        "{}/{}",
+                        a.extname.to_uppercase(),
+                        format_size(a.bitrate as u64)
+                    )
                 } else if a.bitrate > 0 {
                     format!("{}/{}k", a.extname.to_uppercase(), a.bitrate)
                 } else {
@@ -975,7 +1109,14 @@ fn quality_rows_fallback(song: &Song, access: Option<&[QualityAccess]>) -> Vec<(
                 }
             }
         };
-        out.push((q, exists, size, fmt_info, note, acc.map(|a| a.need_vip_hint).unwrap_or(false)));
+        out.push((
+            q,
+            exists,
+            size,
+            fmt_info,
+            note,
+            acc.map(|a| a.need_vip_hint).unwrap_or(false),
+        ));
     }
     out
 }
@@ -999,7 +1140,10 @@ fn render_quality_tab(f: &mut Frame<'_>, area: Rect, app: &App, song: &Song, ico
             icons.cross(),
             truncate_width(e, area.width.saturating_sub(10) as usize)
         ),
-        Some(QualityPreview::Ready(_)) => format!("{} 音质资源预检结果（* 最终以下载取链与文件实测为准）", icons.check()),
+        Some(QualityPreview::Ready(_)) => format!(
+            "{} 音质资源预检结果（* 最终以下载取链与文件实测为准）",
+            icons.check()
+        ),
         None => "尚未查询权益（按 r 刷新）".to_string(),
     };
     let status_color = match cached {
@@ -1008,7 +1152,8 @@ fn render_quality_tab(f: &mut Frame<'_>, area: Rect, app: &App, song: &Song, ico
         _ => muted(),
     };
     f.render_widget(
-        Paragraph::new(truncate_width(&status_line, area.width as usize)).style(Style::default().fg(status_color)),
+        Paragraph::new(truncate_width(&status_line, area.width as usize))
+            .style(Style::default().fg(status_color)),
         Rect::new(area.x, area.y, area.width, 1),
     );
 
@@ -1025,7 +1170,14 @@ fn render_quality_tab(f: &mut Frame<'_>, area: Rect, app: &App, song: &Song, ico
         }
         let rw = area.width as usize;
         let qcol = pad_width(q.short_label(), 8);
-        let scol = pad_width(&if *size > 0 { format_size(*size) } else { "-".into() }, 8);
+        let scol = pad_width(
+            &if *size > 0 {
+                format_size(*size)
+            } else {
+                "-".into()
+            },
+            8,
+        );
         let fcol_w = if rw >= 52 { 16 } else { 10 };
         let fcol = pad_width(fmt, fcol_w);
         let left_w = 8 + 8 + fcol_w;
@@ -1061,7 +1213,10 @@ fn render_quality_tab(f: &mut Frame<'_>, area: Rect, app: &App, song: &Song, ico
                 Style::default().fg(color),
             ),
         ];
-        f.render_widget(Paragraph::new(Line::from(spans)), Rect::new(area.x, y, area.width, 1));
+        f.render_widget(
+            Paragraph::new(Line::from(spans)),
+            Rect::new(area.x, y, area.width, 1),
+        );
     }
 
     let note_top = list_top + (rows.len().min(max_table_rows as usize) as u16);
@@ -1078,19 +1233,30 @@ fn render_quality_tab(f: &mut Frame<'_>, area: Rect, app: &App, song: &Song, ico
         ];
         f.render_widget(
             Paragraph::new(notes).wrap(Wrap { trim: true }),
-            Rect::new(area.x, note_top + 1, area.width, (area.y + area.height - note_top - 1).min(4)),
+            Rect::new(
+                area.x,
+                note_top + 1,
+                area.width,
+                (area.y + area.height - note_top - 1).min(4),
+            ),
         );
     }
 }
 
 fn render_cover_tab(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
-    let Some(song) = app.current_song() else { return };
+    let Some(song) = app.current_song() else {
+        return;
+    };
     let key = song_key(song);
     match app.cover_cache.get(&key) {
         Some(CoverPreview::Ready(p)) => {
-            let cell_rows = (p.rows as usize + 1) / 2;
+            let cell_rows = (p.rows as usize).div_ceil(2);
             let cell_cols = p.cols as usize;
-            if cell_cols == 0 || cell_rows == 0 || cell_cols > area.width as usize || cell_rows > area.height as usize {
+            if cell_cols == 0
+                || cell_rows == 0
+                || cell_cols > area.width as usize
+                || cell_rows > area.height as usize
+            {
                 f.render_widget(
                     Paragraph::new("封面预览超出当前面板尺寸，请放大窗口查看")
                         .style(Style::default().fg(muted())),
@@ -1106,7 +1272,10 @@ fn render_cover_tab(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
                     let top = p.pixel(x, (2 * row) as u16).unwrap_or([0, 0, 0]);
                     let bot = p.pixel(x, (2 * row + 1) as u16);
                     let (fg, bg) = match bot {
-                        Some(b) => (Color::Rgb(top[0], top[1], top[2]), Color::Rgb(b[0], b[1], b[2])),
+                        Some(b) => (
+                            Color::Rgb(top[0], top[1], top[2]),
+                            Color::Rgb(b[0], b[1], b[2]),
+                        ),
                         None => (Color::Rgb(top[0], top[1], top[2]), Color::Reset),
                     };
                     spans.push(Span::styled("▀", Style::default().fg(fg).bg(bg)));
@@ -1118,7 +1287,10 @@ fn render_cover_tab(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
             }
             let cap_y = y0 + cell_rows as u16 + 1;
             if cap_y < area.y + area.height {
-                let cap = format!("原图 {}×{} · 下载时会内嵌高清原图", p.orig_width, p.orig_height);
+                let cap = format!(
+                    "原图 {}×{} · 下载时会内嵌高清原图",
+                    p.orig_width, p.orig_height
+                );
                 f.render_widget(
                     Paragraph::new(truncate_width(&cap, area.width as usize))
                         .alignment(Alignment::Center)
@@ -1132,11 +1304,16 @@ fn render_cover_tab(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
                 Line::from(""),
                 Line::from(Span::styled(
                     format!("{} 封面预览不可用", icons.music()),
-                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
                 )),
                 Line::from(""),
             ];
-            for c in chunk_str(e, area.width.saturating_sub(4) as usize).into_iter().take(3) {
+            for c in chunk_str(e, area.width.saturating_sub(4) as usize)
+                .into_iter()
+                .take(3)
+            {
                 lines.push(Line::from(Span::styled(c, Style::default().fg(muted()))));
             }
             lines.push(Line::from(""));
@@ -1146,20 +1323,34 @@ fn render_cover_tab(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
             )));
             f.render_widget(
                 Paragraph::new(lines).wrap(Wrap { trim: true }),
-                Rect::new(area.x + 2, area.y, area.width.saturating_sub(4), area.height),
+                Rect::new(
+                    area.x + 2,
+                    area.y,
+                    area.width.saturating_sub(4),
+                    area.height,
+                ),
             );
         }
         _ => {
             let lines = vec![
                 Line::from(""),
                 Line::from(Span::styled(
-                    format!("{} {} 正在获取封面…", icons.spinner(app.spinner_tick), icons.disc()),
+                    format!(
+                        "{} {} 正在获取封面…",
+                        icons.spinner(app.spinner_tick),
+                        icons.disc()
+                    ),
                     Style::default().fg(accent()),
                 )),
             ];
             f.render_widget(
                 Paragraph::new(lines).alignment(Alignment::Center),
-                Rect::new(area.x, area.y + area.height / 3, area.width, 3.min(area.height)),
+                Rect::new(
+                    area.x,
+                    area.y + area.height / 3,
+                    area.width,
+                    3.min(area.height),
+                ),
             );
         }
     }
@@ -1173,25 +1364,61 @@ fn render_info_tab(f: &mut Frame<'_>, area: Rect, app: &App, song: &Song) {
     let lines_text = vec![
         format!("标题        {}", song.title),
         format!("歌手        {}", song.display_artist()),
-        format!("专辑        {}", if song.album.is_empty() { "-" } else { &song.album }),
+        format!(
+            "专辑        {}",
+            if song.album.is_empty() {
+                "-"
+            } else {
+                &song.album
+            }
+        ),
         format!("时长        {}", format_duration_ms(song.duration_ms)),
         format!("专辑 ID     {}", song.album_id),
         format!("MixSongID   {}", song.mix_song_id),
         format!("AlbumAudioID {}", song.album_audio_id),
-        format!("搜索 Privilege {}", song.privilege.map(|v| v.to_string()).unwrap_or_else(|| "-".into())),
+        format!(
+            "搜索 Privilege {}",
+            song.privilege
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "-".into())
+        ),
         format!("主 Hash     {}", song.hash),
-        format!("音质 Hashes {}", if hashes.is_empty() { "-".into() } else { hashes.join("  ") }),
-        format!("当前导出    {} · {} · {}", app.settings.format_short(), app.settings.quality_short(), app.settings.channels_short()),
-        format!("内嵌选项    歌词:{}  同名LRC:{}  封面:{}  覆盖:{}", app.settings.embed_lyrics, app.settings.write_lrc, app.settings.embed_cover, app.settings.overwrite),
+        format!(
+            "音质 Hashes {}",
+            if hashes.is_empty() {
+                "-".into()
+            } else {
+                hashes.join("  ")
+            }
+        ),
+        format!(
+            "当前导出    {} · {} · {}",
+            app.settings.format_short(),
+            app.settings.quality_short(),
+            app.settings.channels_short()
+        ),
+        format!(
+            "内嵌选项    歌词:{}  同名LRC:{}  封面:{}  覆盖:{}",
+            app.settings.embed_lyrics,
+            app.settings.write_lrc,
+            app.settings.embed_cover,
+            app.settings.overwrite
+        ),
         String::new(),
-        "键位提示：t 或 [ ] 切换详情标签，Tab 切换列表/详情焦点，j/k 在详情聚焦时滚动。".to_string(),
+        "键位提示：t 或 [ ] 切换详情标签，Tab 切换列表/详情焦点，j/k 在详情聚焦时滚动。"
+            .to_string(),
     ];
     let scroll = app.detail_scroll.min(lines_text.len().saturating_sub(1));
     let out: Vec<Line> = lines_text
         .into_iter()
         .skip(scroll)
         .take(area.height as usize)
-        .map(|s| Line::from(Span::styled(truncate_width(&s, area.width as usize), Style::default().fg(Color::Reset))))
+        .map(|s| {
+            Line::from(Span::styled(
+                truncate_width(&s, area.width as usize),
+                Style::default().fg(Color::Reset),
+            ))
+        })
         .collect();
     f.render_widget(Paragraph::new(out), area);
 }
@@ -1210,35 +1437,83 @@ fn render_export_bar(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
     );
     let cover_txt = if s.embed_cover { "内嵌" } else { "关" };
 
-    if area.height >= 2 {
-        let b = block(format!(" {} 导出配置（Enter 打开详细参数） ", icons.key()), false);
+    if area.height >= 3 {
+        let title = if area.width >= 58 {
+            format!(" {} 导出配置（Enter 打开详细参数） ", icons.key())
+        } else {
+            format!(" {} 导出配置 ", icons.key())
+        };
+        let b = block(title, false);
         let inner = b.inner(area);
         f.render_widget(b, area);
-        let line = Line::from(vec![
-            Span::styled("格式 ", Style::default().fg(muted())),
-            Span::styled(s.format_short(), Style::default().fg(fmt_color).add_modifier(Modifier::BOLD)),
-            Span::styled("(f)  音质 ", Style::default().fg(border_dim())),
-            Span::styled(s.quality_short(), Style::default().fg(accent()).add_modifier(Modifier::BOLD)),
-            Span::styled("(Q)  声道 ", Style::default().fg(border_dim())),
-            Span::styled(s.channels_short(), Style::default().fg(Color::Reset)),
-            Span::styled("(C)  歌词 ", Style::default().fg(border_dim())),
-            Span::styled(lyric_txt, Style::default().fg(if s.embed_lyrics { Color::Green } else { muted() })),
-            Span::styled("(L)  封面 ", Style::default().fg(border_dim())),
-            Span::styled(cover_txt, Style::default().fg(if s.embed_cover { Color::Green } else { muted() })),
-            Span::styled("(p)", Style::default().fg(border_dim())),
-        ]);
-        f.render_widget(
-            Paragraph::new(line),
-            Rect::new(inner.x, inner.y, inner.width, 1),
-        );
+        let line = if inner.width < 64 {
+            Line::from(vec![
+                Span::styled("格式 ", Style::default().fg(muted())),
+                Span::styled(
+                    s.format_short(),
+                    Style::default().fg(fmt_color).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("(f) 音质 ", Style::default().fg(border_dim())),
+                Span::styled(s.quality_short(), Style::default().fg(accent())),
+                Span::styled("(Q) 歌词 ", Style::default().fg(border_dim())),
+                Span::styled(
+                    lyric_txt,
+                    Style::default().fg(if s.embed_lyrics {
+                        Color::Green
+                    } else {
+                        muted()
+                    }),
+                ),
+            ])
+        } else {
+            Line::from(vec![
+                Span::styled("格式 ", Style::default().fg(muted())),
+                Span::styled(
+                    s.format_short(),
+                    Style::default().fg(fmt_color).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("(f)  音质 ", Style::default().fg(border_dim())),
+                Span::styled(
+                    s.quality_short(),
+                    Style::default().fg(accent()).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("(Q)  声道 ", Style::default().fg(border_dim())),
+                Span::styled(s.channels_short(), Style::default().fg(Color::Reset)),
+                Span::styled("(C)  歌词 ", Style::default().fg(border_dim())),
+                Span::styled(
+                    lyric_txt,
+                    Style::default().fg(if s.embed_lyrics {
+                        Color::Green
+                    } else {
+                        muted()
+                    }),
+                ),
+                Span::styled("(L)  封面 ", Style::default().fg(border_dim())),
+                Span::styled(
+                    cover_txt,
+                    Style::default().fg(if s.embed_cover { Color::Green } else { muted() }),
+                ),
+                Span::styled("(p)", Style::default().fg(border_dim())),
+            ])
+        };
+        if inner.height > 0 {
+            f.render_widget(
+                Paragraph::new(line),
+                Rect::new(inner.x, inner.y, inner.width, 1),
+            );
+        }
         if inner.height >= 2 {
             let l2 = format!(
                 "目录 {}   │   码率 {}（转 MP3 时）   │   d 直接下载所选",
-                truncate_width(&s.output_dir.display().to_string(), (inner.width / 2) as usize),
+                truncate_width(
+                    &s.output_dir.display().to_string(),
+                    (inner.width / 2) as usize
+                ),
                 s.bitrate
             );
             f.render_widget(
-                Paragraph::new(truncate_width(&l2, inner.width as usize)).style(Style::default().fg(muted())),
+                Paragraph::new(truncate_width(&l2, inner.width as usize))
+                    .style(Style::default().fg(muted())),
                 Rect::new(inner.x, inner.y + 1, inner.width, 1),
             );
         }
@@ -1260,7 +1535,8 @@ fn render_export_bar(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
 }
 
 fn render_status_bar(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
-    let busy = app.searching || app.account_loading || app.active_task_count() > 0 || app.login_busy;
+    let busy =
+        app.searching || app.account_loading || app.active_task_count() > 0 || app.login_busy;
     let prefix = if busy {
         format!("{} ", icons.spinner(app.spinner_tick))
     } else {
@@ -1283,7 +1559,10 @@ fn render_status_bar(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
     let line = if rw + 4 < w && lw + rw + 2 <= w {
         Line::from(vec![
             Span::styled(prefix, Style::default().fg(accent())),
-            Span::styled(app.status_message.clone(), Style::default().fg(Color::Reset)),
+            Span::styled(
+                app.status_message.clone(),
+                Style::default().fg(Color::Reset),
+            ),
             Span::raw(" ".repeat(w - lw - rw)),
             Span::styled(right, Style::default().fg(border_dim())),
         ])
@@ -1308,24 +1587,40 @@ fn render_modal(f: &mut Frame<'_>, modal: &Modal, app: &App, icons: Icons) {
     let area = f.area();
     match modal {
         Modal::Help => render_help_modal(f, area),
-        Modal::ExportConfig { draft, cursor, edit_dir, dir_buf, target_count } => {
-            render_export_modal(f, area, app, draft, *cursor, *edit_dir, dir_buf, *target_count, icons);
+        Modal::ExportConfig { .. } => {
+            render_export_modal(f, area, app, modal, icons);
         }
-        Modal::Login { url, matrix, status } => render_login_modal(f, area, matrix, status, url, icons),
+        Modal::Login {
+            url,
+            matrix,
+            status,
+        } => render_login_modal(f, area, matrix, status, url, icons),
         Modal::Confirm { title, detail, .. } => {
             let rect = centered_rect(area, 64, 9);
             f.render_widget(Clear, rect);
-            let b = block(format!(" ⚠ {} ", title), true).border_style(Style::default().fg(Color::Yellow));
+            let b = block(format!(" ⚠ {} ", title), true)
+                .border_style(Style::default().fg(Color::Yellow));
             let inner = b.inner(rect);
             f.render_widget(b, rect);
             let lines = vec![
                 Line::from(""),
-                Line::from(Span::styled(truncate_width(detail, inner.width as usize), Style::default().fg(Color::Reset))),
+                Line::from(Span::styled(
+                    truncate_width(detail, inner.width as usize),
+                    Style::default().fg(Color::Reset),
+                )),
                 Line::from(""),
                 Line::from(vec![
-                    Span::styled("Y / Enter ", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
+                    Span::styled(
+                        "Y / Enter ",
+                        Style::default()
+                            .fg(Color::Green)
+                            .add_modifier(Modifier::BOLD),
+                    ),
                     Span::raw("确认    "),
-                    Span::styled("N / Esc ", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
+                    Span::styled(
+                        "N / Esc ",
+                        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                    ),
                     Span::raw("取消"),
                 ]),
             ];
@@ -1338,7 +1633,8 @@ fn render_modal(f: &mut Frame<'_>, modal: &Modal, app: &App, icons: Icons) {
             let inner = b.inner(rect);
             f.render_widget(b, rect);
             f.render_widget(
-                Paragraph::new(format!("{message}\n\n按 Esc 或 Enter 关闭")).wrap(Wrap { trim: true }),
+                Paragraph::new(format!("{message}\n\n按 Esc 或 Enter 关闭"))
+                    .wrap(Wrap { trim: true }),
                 inner,
             );
         }
@@ -1382,21 +1678,32 @@ fn render_help_modal(f: &mut Frame<'_>, area: Rect) {
         ("歌词选优", "时长/歌手/版本匹配并核 [ti]/[ar]"),
     ];
     if inner.width >= 62 {
-        let half = (items.len() + 1) / 2;
+        let half = items.len().div_ceil(2);
         let col_w = (inner.width - 4) / 2;
         for (col, slice) in [&items[..half], &items[half..]].iter().enumerate() {
             let lines: Vec<Line> = slice
                 .iter()
                 .map(|(k, v)| {
                     Line::from(vec![
-                        Span::styled(pad_width(k, 15), Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
-                        Span::styled(truncate_width(v, col_w.saturating_sub(15) as usize), Style::default().fg(Color::Gray)),
+                        Span::styled(
+                            pad_width(k, 15),
+                            Style::default()
+                                .fg(Color::Yellow)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            truncate_width(v, col_w.saturating_sub(15) as usize),
+                            Style::default().fg(Color::Gray),
+                        ),
                     ])
                 })
                 .take(inner.height.saturating_sub(2) as usize)
                 .collect();
             let x = inner.x + col as u16 * (col_w + 4);
-            f.render_widget(Paragraph::new(lines), Rect::new(x, inner.y, col_w, inner.height.saturating_sub(2)));
+            f.render_widget(
+                Paragraph::new(lines),
+                Rect::new(x, inner.y, col_w, inner.height.saturating_sub(2)),
+            );
         }
     } else {
         let lines: Vec<Line> = items
@@ -1405,10 +1712,21 @@ fn render_help_modal(f: &mut Frame<'_>, area: Rect) {
             .take(inner.height.saturating_sub(1) as usize)
             .map(|l| {
                 let s: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
-                Line::from(Span::styled(truncate_width(&s, inner.width as usize), Style::default().fg(Color::Gray)))
+                Line::from(Span::styled(
+                    truncate_width(&s, inner.width as usize),
+                    Style::default().fg(Color::Gray),
+                ))
             })
             .collect();
-        f.render_widget(Paragraph::new(lines), Rect::new(inner.x, inner.y, inner.width, inner.height.saturating_sub(1)));
+        f.render_widget(
+            Paragraph::new(lines),
+            Rect::new(
+                inner.x,
+                inner.y,
+                inner.width,
+                inner.height.saturating_sub(1),
+            ),
+        );
     }
     let foot_y = inner.y + inner.height.saturating_sub(1);
     if inner.height > 0 {
@@ -1419,8 +1737,18 @@ fn render_help_modal(f: &mut Frame<'_>, area: Rect) {
     }
 }
 
-fn export_field_value(draft: &crate::tui::state::ExportSettings, field: usize, icons: Icons) -> String {
-    let on_off = |b: bool| if b { format!("{} 开启", icons.check()) } else { format!("{} 关闭", icons.cross()) };
+fn export_field_value(
+    draft: &crate::tui::state::ExportSettings,
+    field: usize,
+    icons: Icons,
+) -> String {
+    let on_off = |b: bool| {
+        if b {
+            format!("{} 开启", icons.check())
+        } else {
+            format!("{} 关闭", icons.cross())
+        }
+    };
     match field {
         0 => match draft.format {
             OutputFormat::Mp3 => format!("MP3（源 MP3 原编码直出，其它源转码 {}）", draft.bitrate),
@@ -1441,20 +1769,30 @@ fn export_field_value(draft: &crate::tui::state::ExportSettings, field: usize, i
     }
 }
 
-fn render_export_modal(
-    f: &mut Frame<'_>,
-    area: Rect,
-    app: &App,
-    draft: &crate::tui::state::ExportSettings,
-    cursor: usize,
-    edit_dir: bool,
-    dir_buf: &str,
-    target_count: usize,
-    icons: Icons,
-) {
+fn render_export_modal(f: &mut Frame<'_>, area: Rect, app: &App, modal: &Modal, icons: Icons) {
+    let Modal::ExportConfig {
+        draft,
+        cursor,
+        edit_dir,
+        dir_buf,
+        target_count,
+    } = modal
+    else {
+        return;
+    };
+    let cursor = *cursor;
+    let edit_dir = *edit_dir;
+    let target_count = *target_count;
     let rect = centered_rect(area, 90, 29);
     f.render_widget(Clear, rect);
-    let b = block(format!(" {} 导出参数设置（将应用于 {} 首歌曲） ", icons.download(), target_count), true);
+    let b = block(
+        format!(
+            " {} 导出参数设置（将应用于 {} 首歌曲） ",
+            icons.download(),
+            target_count
+        ),
+        true,
+    );
     let inner = b.inner(rect);
     f.render_widget(b, rect);
     if inner.height < 3 || inner.width < 10 {
@@ -1466,7 +1804,12 @@ fn render_export_modal(
         .current_song()
         .map(|s| {
             let mut parts = Vec::new();
-            for (label, q) in [("FLAC", "flac"), ("Hi-Res", "high"), ("320", "320"), ("128", "128")] {
+            for (label, q) in [
+                ("FLAC", "flac"),
+                ("Hi-Res", "high"),
+                ("320", "320"),
+                ("128", "128"),
+            ] {
                 if s.hash_for(q).is_some() {
                     parts.push(label);
                 }
@@ -1474,19 +1817,24 @@ fn render_export_modal(
             if parts.is_empty() {
                 "高亮曲目搜索 hash：标准资源".to_string()
             } else {
-                format!("高亮曲目已见资源 hash：{}（实际取链可能受账号权限影响）", parts.join(" / "))
+                format!(
+                    "高亮曲目已见资源 hash：{}（实际取链可能受账号权限影响）",
+                    parts.join(" / ")
+                )
             }
         })
         .unwrap_or_else(|| "批量导出时每首歌曲独立预检取链；失败曲目互不影响".to_string());
 
     f.render_widget(
-        Paragraph::new(truncate_width(&hint, inner.width as usize)).style(Style::default().fg(muted())),
+        Paragraph::new(truncate_width(&hint, inner.width as usize))
+            .style(Style::default().fg(muted())),
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
 
     let fields_top = inner.y + 2;
     let footer_h = 3u16.min(inner.height.saturating_sub(2));
-    let avail_rows = (inner.y + inner.height.saturating_sub(footer_h)).saturating_sub(fields_top) as usize;
+    let avail_rows =
+        (inner.y + inner.height.saturating_sub(footer_h)).saturating_sub(fields_top) as usize;
     let field_count = Modal::EXPORT_FIELDS.len();
     let start = if cursor >= avail_rows && avail_rows > 0 {
         cursor + 1 - avail_rows
@@ -1521,20 +1869,25 @@ fn render_export_modal(
             Span::styled(if selected { "> " } else { "  " }, row_style),
             Span::styled(pad_width(label, 15), row_style),
             Span::styled(" ", Style::default()),
-            Span::styled(truncate_width(&val, (inner.width as usize).saturating_sub(34)), row_style),
+            Span::styled(
+                truncate_width(&val, (inner.width as usize).saturating_sub(34)),
+                row_style,
+            ),
         ];
         let mut full = truncate_line(Line::from(spans), inner.width as usize);
         // 在右侧补齐按键提示（若空间足够）
         let cur_w = line_width(&full);
         let hw = UnicodeWidthStr::width(hint_str);
         if (inner.width as usize) > cur_w + hw + 4 {
-            full.spans.push(Span::raw(" ".repeat(inner.width as usize - cur_w - hw)));
-            full.spans.push(Span::styled(hint_str, Style::default().fg(border_dim())));
+            full.spans
+                .push(Span::raw(" ".repeat(inner.width as usize - cur_w - hw)));
+            full.spans
+                .push(Span::styled(hint_str, Style::default().fg(border_dim())));
         }
         f.render_widget(Paragraph::new(full), Rect::new(inner.x, y, inner.width, 1));
 
         if selected && i == 10 && edit_dir {
-            let cx = inner.x + 1 + 15 + 1 + UnicodeWidthStr::width(dir_buf) as u16;
+            let cx = inner.x + 1 + 15 + 1 + UnicodeWidthStr::width(dir_buf.as_str()) as u16;
             let max_cx = inner.x + inner.width.saturating_sub(1);
             f.set_cursor_position((cx.min(max_cx), y));
         }
@@ -1543,7 +1896,8 @@ fn render_export_modal(
     let foot_y = inner.y + inner.height.saturating_sub(footer_h);
     if foot_y + 1 < inner.y + inner.height {
         f.render_widget(
-            Paragraph::new("─".repeat(inner.width as usize)).style(Style::default().fg(border_dim())),
+            Paragraph::new("─".repeat(inner.width as usize))
+                .style(Style::default().fg(border_dim())),
             Rect::new(inner.x, foot_y, inner.width, 1),
         );
     }
@@ -1557,13 +1911,15 @@ fn render_export_modal(
     if foot_y + 3 < inner.y + inner.height {
         let warn = if draft.format == OutputFormat::Flac {
             "提示：所选格式为 FLAC，若实测源编码有损将拒绝该曲目导出，不会用 MP3 冒充无损。"
-        } else if matches!(draft.selection, crate::quality::QualitySelection::One(q) if q.expects_lossless_hint()) {
+        } else if matches!(draft.selection, crate::quality::QualitySelection::One(q) if q.expects_lossless_hint())
+        {
             "提示：指定无损/高解析音质默认只尝试该音质，不会自动拿 128k 冒充。"
         } else {
             "提示：同名 LRC 默认开启；歌词匹配不到可靠版本时自动跳过歌词，不塞错词。"
         };
         f.render_widget(
-            Paragraph::new(truncate_width(warn, inner.width as usize)).style(Style::default().fg(Color::Yellow)),
+            Paragraph::new(truncate_width(warn, inner.width as usize))
+                .style(Style::default().fg(Color::Yellow)),
             Rect::new(inner.x, foot_y + 2, inner.width, 1),
         );
     }
@@ -1578,19 +1934,17 @@ fn render_login_modal(
     icons: Icons,
 ) {
     let qr_cols = matrix.first().map(|r| r.len()).unwrap_or(0);
-    let qr_rows = (matrix.len() + 1) / 2;
-    let max_w = if qr_cols > 0 { (qr_cols + 8).max(48).min(76) as u16 } else { 64 };
-    let max_h = if qr_rows > 0 { (qr_rows + 8).min(42).max(16) as u16 } else { 18 };
-    let rect = centered_rect(area, max_w, max_h.min(area.height));
-    f.render_widget(Clear, rect);
-    let b = block(format!(" {} 扫码登录 {} ", icons.key(), "（扫码前请确认官方 App）"), true);
-    let inner = b.inner(rect);
-    f.render_widget(b, rect);
-    if inner.height == 0 || inner.width == 0 {
-        return;
-    }
+    let qr_rows = matrix.len().div_ceil(2);
 
     if matrix.is_empty() || qr_cols == 0 {
+        let rect = centered_rect(area, 64, area.height.min(14));
+        f.render_widget(Clear, rect);
+        let b = block(format!(" {} 扫码登录 ", icons.key()), true);
+        let inner = b.inner(rect);
+        f.render_widget(b, rect);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
         let lines = vec![
             Line::from(""),
             Line::from(Span::styled(
@@ -1599,7 +1953,9 @@ fn render_login_modal(
             )),
             Line::from(""),
             Line::from(Span::styled(
-                format!("提示：请使用当前平台对应官方 App 扫码，token 与其他平台不互通。\n\n{status}"),
+                format!(
+                    "请使用当前平台对应官方 App 扫码（token 按平台隔离，互不通用）。\n{status}"
+                ),
                 Style::default().fg(Color::Gray),
             )),
         ];
@@ -1607,50 +1963,110 @@ fn render_login_modal(
         return;
     }
 
-    let side_by_side = (inner.width as usize) >= qr_cols + 26 && (inner.height as usize) >= qr_rows + 2;
-    let vertical_ok = (inner.width as usize) >= qr_cols && (inner.height as usize) >= qr_rows + 5;
+    // 左右并排所需内宽：1 左留白 + (qr_cols+2) 白底外框 + 2 间距 + >=26 右侧文字 + 右侧 1 余量
+    let need_side_w = qr_cols + 34;
+    let can_side = area.width as usize >= need_side_w + 2 && area.height as usize >= qr_rows + 3;
+    let can_vert = area.width as usize >= qr_cols + 6 && area.height as usize >= qr_rows + 8;
     let qr_bg = Style::default().bg(Color::White).fg(Color::Black);
 
-    if side_by_side {
-        let qr_w = qr_cols as u16 + 2;
-        let qr_h = qr_rows as u16 + 2;
+    if can_side {
+        let rect = centered_rect(area, (qr_cols + 42) as u16, (qr_rows + 4) as u16);
+        f.render_widget(Clear, rect);
+        let b = block(
+            format!(" {} 扫码登录（扫码前请确认官方 App） ", icons.key()),
+            true,
+        );
+        let inner = b.inner(rect);
+        f.render_widget(b, rect);
+        let qr_w = (qr_cols + 2) as u16;
+        let qr_h = (qr_rows + 2) as u16;
         let outer_x = inner.x + 1;
-        let outer_y = inner.y + (inner.height.saturating_sub(qr_h)) / 2;
-        f.render_widget(Block::default().style(qr_bg), Rect::new(outer_x, outer_y, qr_w, qr_h));
-        draw_qr_matrix(f, Rect::new(outer_x + 1, outer_y + 1, qr_cols as u16, qr_rows as u16), matrix);
+        let outer_y = inner.y + inner.height.saturating_sub(qr_h) / 2;
+        f.render_widget(
+            Block::default().style(qr_bg),
+            Rect::new(outer_x, outer_y, qr_w, qr_h),
+        );
+        draw_qr_matrix(
+            f,
+            Rect::new(outer_x + 1, outer_y + 1, qr_cols as u16, qr_rows as u16),
+            matrix,
+        );
         let rx = outer_x + qr_w + 2;
         let rw = (inner.x + inner.width).saturating_sub(rx);
-        render_login_side_text(f, Rect::new(rx, inner.y + 1, rw, inner.height.saturating_sub(1)), status, url, icons);
-    } else if vertical_ok {
-        let qr_w = qr_cols as u16 + 2;
-        let qr_h = qr_rows as u16 + 2;
-        let outer_x = inner.x + (inner.width - qr_w) / 2;
+        render_login_side_text(
+            f,
+            Rect::new(rx, inner.y, rw.saturating_sub(1), inner.height),
+            status,
+            url,
+            icons,
+        );
+    } else if can_vert {
+        let rect = centered_rect(area, (qr_cols + 8).max(56) as u16, (qr_rows + 8) as u16);
+        f.render_widget(Clear, rect);
+        let b = block(format!(" {} 扫码登录 ", icons.key()), true);
+        let inner = b.inner(rect);
+        f.render_widget(b, rect);
+        let qr_w = (qr_cols + 2) as u16;
+        let qr_h = (qr_rows + 2) as u16;
+        let outer_x = inner.x + (inner.width.saturating_sub(qr_w)) / 2;
         let outer_y = inner.y;
-        f.render_widget(Block::default().style(qr_bg), Rect::new(outer_x, outer_y, qr_w, qr_h));
-        draw_qr_matrix(f, Rect::new(outer_x + 1, outer_y + 1, qr_cols as u16, qr_rows as u16), matrix);
+        f.render_widget(
+            Block::default().style(qr_bg),
+            Rect::new(outer_x, outer_y, qr_w, qr_h),
+        );
+        draw_qr_matrix(
+            f,
+            Rect::new(outer_x + 1, outer_y + 1, qr_cols as u16, qr_rows as u16),
+            matrix,
+        );
         let sy = outer_y + qr_h + 1;
-        let sh = (inner.y + inner.height).saturating_sub(sy);
-        f.render_widget(
-            Paragraph::new(format!("{status}\nEsc 关闭 · r 重新生成")).wrap(Wrap { trim: true }).style(Style::default().fg(Color::Yellow)),
-            Rect::new(inner.x, sy, inner.width, sh),
-        );
-    } else {
-        f.render_widget(
-            Paragraph::new(
-                "窗口太小，无法完整显示二维码。\n\n请放大终端窗口，或按 Esc 关闭后在命令行运行：\nkgdl login --qr-png qr.png\n\n链接（可手动复制到浏览器打开）:\n",
-            )
-            .wrap(Wrap { trim: true })
-            .style(Style::default().fg(Color::Yellow)),
-            inner,
-        );
-        let mut lines: Vec<Line> = vec![Line::from(Span::styled(
-            "窗口太小无法显示二维码。链接：",
-            Style::default().fg(Color::Yellow),
-        ))];
-        for part in chunk_str(url, inner.width as usize).into_iter().take(4) {
-            lines.push(Line::from(Span::styled(part, Style::default().fg(accent()))));
+        let used = sy.saturating_sub(inner.y) as usize;
+        let sh = (inner.height as usize).saturating_sub(used) as u16;
+        if sh > 0 {
+            let text = format!(
+                "{status}\n请使用当前平台官方 App 扫码，token 按平台隔离。\nr 刷新二维码 · Esc 关闭"
+            );
+            f.render_widget(
+                Paragraph::new(text)
+                    .wrap(Wrap { trim: true })
+                    .style(Style::default().fg(Color::Yellow)),
+                Rect::new(inner.x, sy, inner.width, sh.min(inner.height)),
+            );
         }
-        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
+    } else {
+        // 空间不足以放下二维码像素：回退为清晰的操作提示与可复制的链接（单块段落，不叠画）
+        let rect = centered_rect(area, 76, 16);
+        f.render_widget(Clear, rect);
+        let b = block(format!(" {} 扫码登录（窗口偏小） ", icons.key()), true);
+        let inner = b.inner(rect);
+        f.render_widget(b, rect);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+        let mut lines: Vec<Line> = vec![
+            Line::from(Span::styled(
+                "窗口太小无法完整显示二维码。",
+                Style::default().fg(Color::Yellow),
+            )),
+            Line::from("请放大终端窗口，或按 Esc 关闭后运行：kgdl login --qr-png qr.png"),
+            Line::from(""),
+            Line::from(Span::styled(
+                "扫码链接（可手动复制）：",
+                Style::default().fg(muted()),
+            )),
+        ];
+        for part in chunk_str(url, inner.width as usize).into_iter().take(3) {
+            lines.push(Line::from(Span::styled(
+                part,
+                Style::default().fg(accent()),
+            )));
+        }
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "Esc 关闭 · r 重新生成",
+            Style::default().fg(Color::Green),
+        )));
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
     }
 }
 
@@ -1661,13 +2077,24 @@ fn draw_qr_matrix(f: &mut Frame<'_>, area: Rect, matrix: &[Vec<bool>]) {
         let bot_idx = 2 * y + 1;
         let mut spans = Vec::with_capacity(cols);
         for x in 0..cols {
-            let top_dark = matrix.get(top_idx).and_then(|r| r.get(x)).copied().unwrap_or(false);
-            let bot_dark = matrix.get(bot_idx).and_then(|r| r.get(x)).copied().unwrap_or(false);
+            let top_dark = matrix
+                .get(top_idx)
+                .and_then(|r| r.get(x))
+                .copied()
+                .unwrap_or(false);
+            let bot_dark = matrix
+                .get(bot_idx)
+                .and_then(|r| r.get(x))
+                .copied()
+                .unwrap_or(false);
             let fg = if top_dark { Color::Black } else { Color::White };
             let bg = if bot_dark { Color::Black } else { Color::White };
             spans.push(Span::styled("▀", Style::default().fg(fg).bg(bg)));
         }
-        f.render_widget(Paragraph::new(Line::from(spans)).style(Style::default().bg(Color::White)), Rect::new(area.x, area.y + y as u16, area.width, 1));
+        f.render_widget(
+            Paragraph::new(Line::from(spans)).style(Style::default().bg(Color::White)),
+            Rect::new(area.x, area.y + y as u16, area.width, 1),
+        );
     }
 }
 
@@ -1675,37 +2102,29 @@ fn render_login_side_text(f: &mut Frame<'_>, area: Rect, status: &str, url: &str
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let mut lines = vec![
-        Line::from(Span::styled(
-            format!("{} 使用官方 App 扫码", icons.user()),
-            Style::default().fg(accent()).add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
-    ];
-    for chunk in chunk_str(status, area.width as usize) {
-        lines.push(Line::from(Span::styled(chunk, Style::default().fg(Color::Yellow))));
-    }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "token 仅写入当前平台命名空间；标准版与概念版互不通用的凭证绝不混用。",
+    let max_w = area.width as usize;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut push_text = |text: &str, style: Style| {
+        for chunk in chunk_str(text, max_w) {
+            lines.push(Line::from(Span::styled(chunk, style)));
+        }
+    };
+    push_text(
+        &format!("{} 使用官方 App 扫码", icons.user()),
+        Style::default().fg(accent()).add_modifier(Modifier::BOLD),
+    );
+    push_text("", Style::default());
+    push_text(status, Style::default().fg(Color::Yellow));
+    push_text("", Style::default());
+    push_text(
+        "token 仅写入当前平台命名空间；标准版与概念版的凭证绝不混用。",
         Style::default().fg(muted()),
-    )));
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled("r 刷新二维码   Esc 关闭", Style::default().fg(Color::Green))));
-    if url.len() > 0 && area.height > 14 {
-        lines.push(Line::from(Span::styled(
-            truncate_width(url, area.width as usize),
-            Style::default().fg(border_dim()),
-        )));
+    );
+    push_text("", Style::default());
+    push_text("r 刷新二维码   Esc 关闭", Style::default().fg(Color::Green));
+    if !url.is_empty() {
+        push_text(url, Style::default().fg(border_dim()));
     }
-    let limited: Vec<Line<'static>> = lines
-        .into_iter()
-        .flat_map(|l| {
-            let text: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
-            chunk_str(&text, area.width as usize)
-        })
-        .map(Line::from)
-        .take(area.height as usize)
-        .collect();
+    let limited: Vec<Line<'static>> = lines.into_iter().take(area.height as usize).collect();
     f.render_widget(Paragraph::new(limited), area);
 }

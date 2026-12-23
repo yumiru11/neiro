@@ -6,8 +6,8 @@
 //! - 加入「时长差阈值 + 歌名归一化相似度 + 歌手匹配 + 版本词惩罚 + 下载后 ti/ar 头复核」后，
 //!   能稳定选出 269 秒周杰伦原曲；仍低于阈值时宁可不内嵌歌词，也绝不塞错词。
 
-use crate::api::LyricCandidate;
 use crate::api::KugouClient;
+use crate::api::LyricCandidate;
 use crate::error::{Error, Result};
 use crate::model::{ResolvedLyrics, Song};
 
@@ -21,7 +21,12 @@ pub fn krc_to_lrc(text: &str) -> String {
         if line.starts_with('[') {
             let close = line.find(']').unwrap_or(line.len());
             let head = &line[1..close];
-            if head.chars().next().map(|c| !c.is_ascii_digit()).unwrap_or(true) {
+            if head
+                .chars()
+                .next()
+                .map(|c| !c.is_ascii_digit())
+                .unwrap_or(true)
+            {
                 // [ti:..] [ar:..] [offset:..] 等元信息直接保留
                 out.push(line.to_string());
                 continue;
@@ -83,11 +88,7 @@ fn extract_krc_words(rest: &str) -> String {
             out.push(ch);
         }
     }
-    if saw_tag {
-        out
-    } else {
-        rest.to_string()
-    }
+    if saw_tag { out } else { rest.to_string() }
 }
 
 pub fn strip_lrc_timestamps(lrc: &str) -> String {
@@ -111,7 +112,10 @@ pub fn strip_lrc_timestamps(lrc: &str) -> String {
                         !a.is_empty()
                             && a.chars().all(|c| c.is_ascii_digit())
                             && !b.is_empty()
-                            && b.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+                            && b.chars()
+                                .next()
+                                .map(|c| c.is_ascii_digit())
+                                .unwrap_or(false)
                     })
                     .unwrap_or(false)
             {
@@ -139,9 +143,40 @@ pub fn normalize_text(s: &str) -> String {
 fn is_punct(c: char) -> bool {
     matches!(
         c,
-        '-' | '_' | '(' | ')' | '（' | '）' | '[' | ']' | '【' | '】' | '·' | '.' | ',' | '，'
-            | '。' | '!' | '！' | '?' | '？' | '\'' | '"' | '’' | '“' | '”' | '、' | '/' | '\\'
-            | '|' | ':' | '：' | '&' | '＋' | '+' | '~' | '～'
+        '-' | '_'
+            | '('
+            | ')'
+            | '（'
+            | '）'
+            | '['
+            | ']'
+            | '【'
+            | '】'
+            | '·'
+            | '.'
+            | ','
+            | '，'
+            | '。'
+            | '!'
+            | '！'
+            | '?'
+            | '？'
+            | '\''
+            | '"'
+            | '’'
+            | '“'
+            | '”'
+            | '、'
+            | '/'
+            | '\\'
+            | '|'
+            | ':'
+            | '：'
+            | '&'
+            | '＋'
+            | '+'
+            | '~'
+            | '～'
     )
 }
 
@@ -188,8 +223,25 @@ pub fn text_similarity(a: &str, b: &str) -> f64 {
 }
 
 const VERSION_MARKERS: &[&str] = &[
-    "dj", "remix", "live", "现场", "伴奏", "karaoke", "instrumental", "翻唱", "cover", "剪辑",
-    "铃声", "片段", "慢速", "加速", "sped", "remake", "demo", "清唱", "合唱版",
+    "dj",
+    "remix",
+    "live",
+    "现场",
+    "伴奏",
+    "karaoke",
+    "instrumental",
+    "翻唱",
+    "cover",
+    "剪辑",
+    "铃声",
+    "片段",
+    "慢速",
+    "加速",
+    "sped",
+    "remake",
+    "demo",
+    "清唱",
+    "合唱版",
 ];
 
 fn has_extra_version_marker(target: &str, candidate: &str) -> bool {
@@ -278,10 +330,10 @@ pub fn verify_lrc_identity(lrc: &str, song: &Song) -> bool {
             if !rest.trim().is_empty() {
                 ti = Some(rest.trim().to_string());
             }
-        } else if let Some(rest) = t.strip_prefix("[ar:").and_then(|r| r.strip_suffix(']')) {
-            if !rest.trim().is_empty() {
-                ar = Some(rest.trim().to_string());
-            }
+        } else if let Some(rest) = t.strip_prefix("[ar:").and_then(|r| r.strip_suffix(']'))
+            && !rest.trim().is_empty()
+        {
+            ar = Some(rest.trim().to_string());
         }
     }
     if let Some(ti) = ti {
@@ -290,10 +342,10 @@ pub fn verify_lrc_identity(lrc: &str, song: &Song) -> bool {
             return false;
         }
     }
-    if let Some(ar) = ar {
-        if artist_similarity(&song.artist, &ar) < 0.42 {
-            return false;
-        }
+    if let Some(ar) = ar
+        && artist_similarity(&song.artist, &ar) < 0.42
+    {
+        return false;
     }
     true
 }
@@ -308,8 +360,7 @@ pub fn rank_candidates<'a>(
             if c.id.is_empty() || c.accesskey.is_empty() || c.song.trim().is_empty() {
                 return None;
             }
-            score_candidate(c, &song.title, &song.artist, song.duration_ms)
-                .map(|s| (s, c))
+            score_candidate(c, &song.title, &song.artist, song.duration_ms).map(|s| (s, c))
         })
         .collect();
     scored.sort_by(|a, b| {
@@ -332,13 +383,7 @@ pub async fn fetch_lyrics_for_song(
 
     // 1. 精确 hash 搜索
     match client
-        .lyric_search(
-            &song.hash,
-            song.duration_ms,
-            "",
-            song.album_audio_id,
-            "yes",
-        )
+        .lyric_search(&song.hash, song.duration_ms, "", song.album_audio_id, "yes")
         .await
     {
         Ok(cands) => pools.push(("hash".to_string(), cands)),
@@ -357,19 +402,12 @@ pub async fn fetch_lyrics_for_song(
         .unwrap_or(&song.artist)
         .trim();
     let keyword = format!("{artist_first} {}", song.title).trim().to_string();
-    if !keyword.is_empty() {
-        if let Ok(cands) = client
-            .lyric_search(
-                "",
-                song.duration_ms,
-                &keyword,
-                song.album_audio_id,
-                "no",
-            )
+    if !keyword.is_empty()
+        && let Ok(cands) = client
+            .lyric_search("", song.duration_ms, &keyword, song.album_audio_id, "no")
             .await
-        {
-            pools.push(("keyword".to_string(), cands));
-        }
+    {
+        pools.push(("keyword".to_string(), cands));
     }
 
     let mut attempts = 0usize;
@@ -385,9 +423,15 @@ pub async fn fetch_lyrics_for_song(
             }
             attempts += 1;
             // 优先请求服务端转换好的 LRC；失败再请求原始 KRC 本地解码
-            let dl = match client.lyric_download(&cand.id, &cand.accesskey, "lrc").await {
+            let dl = match client
+                .lyric_download(&cand.id, &cand.accesskey, "lrc")
+                .await
+            {
                 Ok(d) => d,
-                Err(_) => match client.lyric_download(&cand.id, &cand.accesskey, "krc").await {
+                Err(_) => match client
+                    .lyric_download(&cand.id, &cand.accesskey, "krc")
+                    .await
+                {
                     Ok(d) => d,
                     Err(_) => continue,
                 },
@@ -403,7 +447,11 @@ pub async fn fetch_lyrics_for_song(
                 strip_lrc_timestamps(&lrc)
             } else {
                 let stripped = strip_lrc_timestamps(&lrc);
-                if stripped.is_empty() { lrc.clone() } else { stripped }
+                if stripped.is_empty() {
+                    lrc.clone()
+                } else {
+                    stripped
+                }
             };
             let raw_krc = if need_krc {
                 if let Some(k) = dl.raw_krc {
@@ -515,7 +563,9 @@ mod tests {
         }
         use base64::Engine;
         let b64 = base64::engine::general_purpose::STANDARD.encode(&raw);
-        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap();
         let text = crate::crypto::decode_krc_payload(&bytes).unwrap();
         assert_eq!(krc_to_lrc(&text), "[00:00.000]测试");
     }
@@ -527,7 +577,11 @@ mod tests {
         assert!(score_candidate(&dj, "晴天", "周杰伦", 269_000).is_none());
 
         // 实测案例：纯音乐 132s 搜出 320s 钢琴曲
-        let piano = cand("The Seasons Op. 37b: June - Barcarole", "柴可夫斯基", 320_317);
+        let piano = cand(
+            "The Seasons Op. 37b: June - Barcarole",
+            "柴可夫斯基",
+            320_317,
+        );
         assert!(score_candidate(&piano, "下雨声", "", 132_000).is_none());
 
         // 原曲候选
@@ -541,8 +595,14 @@ mod tests {
             "FileHash": "ABC", "SongName": "晴天", "SingerName": "周杰伦", "Duration": 269
         }))
         .unwrap();
-        assert!(verify_lrc_identity("[ti:晴天]\n[ar:周杰伦]\n[00:01.00]故事的小黄花", &song));
-        assert!(!verify_lrc_identity("[ti:The Seasons Op. 37b: June]\n[ar:柴可夫斯基]", &song));
+        assert!(verify_lrc_identity(
+            "[ti:晴天]\n[ar:周杰伦]\n[00:01.00]故事的小黄花",
+            &song
+        ));
+        assert!(!verify_lrc_identity(
+            "[ti:The Seasons Op. 37b: June]\n[ar:柴可夫斯基]",
+            &song
+        ));
         assert!(verify_lrc_identity("没有头部标签的纯歌词\n第二行", &song));
         let _ = Error::InvalidArgument("x".to_string());
     }

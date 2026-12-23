@@ -1,0 +1,25 @@
+/target
+**/*.rs.bk
+*.profraw
+
+# 本地配置、会话凭据与隐私数据（严禁入库）
+.env
+.env.*
+*.local.toml
+/config.toml
+/session.json
+session*.json
+*.session
+
+# 测试/运行临时产物与导出媒体
+*.mp3
+*.flac
+*.ogg
+*.m4a
+*.kgm
+*.kgma
+*.part
+.kgdl-*
+qr.png
+*.snap.new
+.DS_Store

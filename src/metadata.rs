@@ -33,7 +33,11 @@ pub struct CoverData {
 
 impl CoverData {
     pub fn extension(&self) -> &'static str {
-        if self.mime == "image/png" { "png" } else { "jpg" }
+        if self.mime == "image/png" {
+            "png"
+        } else {
+            "jpg"
+        }
     }
 
     pub fn to_lofty_picture(&self) -> Picture {
@@ -78,7 +82,10 @@ pub fn validate_cover(raw: &[u8]) -> Result<CoverData> {
     // WebP 等非 JPEG/PNG 格式解码后转 PNG
     let img = image::load_from_memory(raw)
         .map_err(|e| Error::Tag(format!("封面不是可识别的 JPEG/PNG/WebP 图片：{e}")))?;
-    let (w, h) = (image::GenericImageView::width(&img), image::GenericImageView::height(&img));
+    let (w, h) = (
+        image::GenericImageView::width(&img),
+        image::GenericImageView::height(&img),
+    );
     let mut out = Cursor::new(Vec::new());
     img.write_to(&mut out, ImageFormat::Png)
         .map_err(|e| Error::Tag(format!("封面转 PNG 失败：{e}")))?;
@@ -91,18 +98,39 @@ pub fn validate_cover(raw: &[u8]) -> Result<CoverData> {
 }
 
 pub fn expand_cover_template(url: &str) -> Vec<String> {
-    let base = if url.starts_with("http://") {
-        format!("https://{}", &url["http://".len()..])
-    } else {
-        url.to_string()
+    let expand = |base: &str| -> Vec<String> {
+        if base.contains("{size}") {
+            ["400", "240", "500"]
+                .iter()
+                .map(|s| base.replace("{size}", s))
+                .collect()
+        } else {
+            vec![base.to_string()]
+        }
     };
-    if base.contains("{size}") {
-        ["400", "240", "500"]
-            .iter()
-            .map(|s| base.replace("{size}", s))
-            .collect()
-    } else {
-        vec![base]
+    // 优先保留原始 URL（兼容纯 HTTP 镜像、回环地址与本地反代），HTTPS 升级地址作为后备候选。
+    let mut out = expand(url);
+    if let Some(rest) = url.strip_prefix("http://") {
+        for u in expand(&format!("https://{rest}")) {
+            if !out.contains(&u) {
+                out.push(u);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cover_template_keeps_original_http_and_appends_https() {
+        let urls = expand_cover_template("http://127.0.0.1:8080/{size}.jpg");
+        assert_eq!(urls[0], "http://127.0.0.1:8080/400.jpg");
+        assert!(urls.contains(&"https://127.0.0.1:8080/240.jpg".to_string()));
+        let single = expand_cover_template("https://imge.kugou.com/a.jpg");
+        assert_eq!(single, vec!["https://imge.kugou.com/a.jpg".to_string()]);
     }
 }
 
@@ -152,7 +180,12 @@ pub struct TagMetadata {
 }
 
 impl TagMetadata {
-    pub fn from_song(song: &Song, hash_used: &str, quality_label: String, track: Option<u32>) -> Self {
+    pub fn from_song(
+        song: &Song,
+        hash_used: &str,
+        quality_label: String,
+        track: Option<u32>,
+    ) -> Self {
         Self {
             title: song.title.clone(),
             artist: song.artist.clone(),
@@ -220,8 +253,11 @@ pub fn write_tags(
             if let Some(c) = cover {
                 tag.insert_picture(c.to_lofty_picture());
             }
-            tag.save_to_path(path, WriteOptions::new().use_id3v23(true).remove_others(true))
-                .map_err(|e| Error::Tag(format!("写入 MP3 ID3v2.3 标签失败：{e}")))?;
+            tag.save_to_path(
+                path,
+                WriteOptions::new().use_id3v23(true).remove_others(true),
+            )
+            .map_err(|e| Error::Tag(format!("写入 MP3 ID3v2.3 标签失败：{e}")))?;
             Ok(())
         }
         "flac" | "ogg" => {

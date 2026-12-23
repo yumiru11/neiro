@@ -68,8 +68,19 @@ pub fn codec_is_lossless(codec: &str) -> Option<bool> {
     }
     if matches!(
         c.as_str(),
-        "mp3" | "mp2" | "vorbis" | "opus" | "aac" | "ac3" | "eac3" | "wma_v1" | "wma_v2"
-            | "amr_nb" | "amr_wb" | "atrac3" | "cook"
+        "mp3"
+            | "mp2"
+            | "vorbis"
+            | "opus"
+            | "aac"
+            | "ac3"
+            | "eac3"
+            | "wma_v1"
+            | "wma_v2"
+            | "amr_nb"
+            | "amr_wb"
+            | "atrac3"
+            | "cook"
     ) || c.starts_with("wma")
     {
         return Some(false);
@@ -175,9 +186,8 @@ pub async fn probe_audio(path: &Path) -> Result<MediaProbeInfo> {
         },
         Err(_) => None,
     };
-    let container = magic_container
-        .map(str::to_string)
-        .unwrap_or_else(|| match codec.as_str() {
+    let container = magic_container.map(str::to_string).unwrap_or_else(|| {
+        match codec.as_str() {
             "flac" => "flac",
             "mp3" => "mp3",
             "vorbis" | "opus" => "ogg",
@@ -187,7 +197,8 @@ pub async fn probe_audio(path: &Path) -> Result<MediaProbeInfo> {
             c if c.starts_with("dsd_") => "dsf",
             _ => "bin",
         }
-        .to_string());
+        .to_string()
+    });
 
     Ok(MediaProbeInfo {
         codec,
@@ -233,7 +244,11 @@ pub fn build_export_plan(
     }
 
     // 3. 320 音质校验实际平均码率（避免 128 资源被标成 320 返回）
-    if requested_q == Quality::K320 && probed.codec == "mp3" && probed.bitrate > 0 && probed.bitrate < 200_000 {
+    if requested_q == Quality::K320
+        && probed.codec == "mp3"
+        && probed.bitrate > 0
+        && probed.bitrate < 200_000
+    {
         return Err(Error::QualityDowngrade(format!(
             "请求 320kbps MP3，但 ffprobe 实测码率约 {}kbps，疑似降级到 128kbps 资源",
             probed.bitrate / 1000
@@ -364,7 +379,11 @@ fn quality_tag_for_filename(requested_q: Quality, lossless: bool, p: &MediaProbe
                 }
             }
             "vorbis" | "opus" => format!("OGG({})", requested_q.short_label()),
-            other => format!("{}({})", other.to_ascii_uppercase(), requested_q.short_label()),
+            other => format!(
+                "{}({})",
+                other.to_ascii_uppercase(),
+                requested_q.short_label()
+            ),
         }
     }
 }
@@ -416,9 +435,9 @@ pub async fn transcode_file(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
 
-    let child = cmd.spawn().map_err(|e| {
-        Error::Transcode(format!("无法启动 ffmpeg（请确认已安装 ffmpeg）：{e}"))
-    })?;
+    let child = cmd
+        .spawn()
+        .map_err(|e| Error::Transcode(format!("无法启动 ffmpeg（请确认已安装 ffmpeg）：{e}")))?;
 
     let wait_fut = child.wait_with_output();
     tokio::pin!(wait_fut);
@@ -625,10 +644,9 @@ pub async fn finalize_export(
             }
         }
         let _guard = CleanupOnDrop(trans_tmp.clone());
-        if let Err(e) = transcode_file(tmp_download, &trans_tmp, plan, cfg, cancel).await {
-            let _ = fs::remove_file(final_path);
-            return Err(e);
-        }
+        // 转码失败时只清理临时转码文件（由 CleanupOnDrop 负责），绝不删除同名既有文件：
+        // 若用户开启 overwrite，目标路径原有的好文件必须保持原样直到新文件成功 rename。
+        transcode_file(tmp_download, &trans_tmp, plan, cfg, cancel).await?;
         fs::rename(&trans_tmp, final_path).map_err(|e| Error::io_path(final_path, e))?;
     } else {
         fs::rename(tmp_download, final_path).map_err(|e| Error::io_path(final_path, e))?;
@@ -638,7 +656,12 @@ pub async fn finalize_export(
     let final_probe = probe_audio(final_path).await.unwrap_or_else(|e| {
         all_warnings.push(format!("导出后 ffprobe 复核失败：{e}"));
         crate::model::MediaProbeInfo {
-            codec: if plan.target_ext == "flac" { "flac" } else { "mp3" }.into(),
+            codec: if plan.target_ext == "flac" {
+                "flac"
+            } else {
+                "mp3"
+            }
+            .into(),
             container: plan.target_ext.clone(),
             sample_rate: 0,
             channels: 0,
@@ -672,7 +695,13 @@ pub async fn finalize_export(
 
     let mut tags_written = false;
     if plan.target_ext != "bin" {
-        match write_tags(final_path, &plan.target_ext, &meta, lyric_text, cover_for_tag) {
+        match write_tags(
+            final_path,
+            &plan.target_ext,
+            &meta,
+            lyric_text,
+            cover_for_tag,
+        ) {
             Ok(()) => tags_written = true,
             Err(e) => all_warnings.push(format!("{e}（音频文件已保留）")),
         }
@@ -690,26 +719,26 @@ pub async fn finalize_export(
                 Err(e) => all_warnings.push(format!("写入外挂 .lrc 失败：{e}")),
             }
         }
-        if cfg.write_krc {
-            if let Some(krc) = l.raw_krc.as_deref() {
-                match crate::lyric::encode_krc(krc) {
-                    Ok(bytes) => {
-                        let kp = final_path.with_extension("krc");
-                        if let Err(e) = write_atomic_file(&kp, &bytes) {
-                            all_warnings.push(format!("写入外挂 .krc 失败：{e}"));
-                        }
+        if cfg.write_krc
+            && let Some(krc) = l.raw_krc.as_deref()
+        {
+            match crate::lyric::encode_krc(krc) {
+                Ok(bytes) => {
+                    let kp = final_path.with_extension("krc");
+                    if let Err(e) = write_atomic_file(&kp, &bytes) {
+                        all_warnings.push(format!("写入外挂 .krc 失败：{e}"));
                     }
-                    Err(e) => all_warnings.push(format!("编码 .krc 失败：{e}")),
                 }
+                Err(e) => all_warnings.push(format!("编码 .krc 失败：{e}")),
             }
         }
     }
-    if cfg.save_cover {
-        if let Some(c) = cover {
-            let cp = final_path.with_extension(c.extension());
-            if let Err(e) = write_atomic_file(&cp, &c.bytes) {
-                all_warnings.push(format!("保存封面图片失败：{e}"));
-            }
+    if cfg.save_cover
+        && let Some(c) = cover
+    {
+        let cp = final_path.with_extension(c.extension());
+        if let Err(e) = write_atomic_file(&cp, &c.bytes) {
+            all_warnings.push(format!("保存封面图片失败：{e}"));
         }
     }
 
@@ -738,13 +767,16 @@ mod tests {
 
     #[test]
     fn magic_detection_covers_main_containers() {
-        assert_eq!(detect_container_magic(b"fLaC\0\0\0\0\0\0\0\0"), Some("flac"));
-        assert_eq!(detect_container_magic(b"OggS\0\0\0\0\0\0\0\0"), Some("ogg"));
-        assert_eq!(detect_container_magic(b"ID3\x03\0\0\0\0\0\0\0\0"), Some("mp3"));
         assert_eq!(
-            detect_container_magic(b"\0\0\0\x18ftypM4A "),
-            Some("m4a")
+            detect_container_magic(b"fLaC\0\0\0\0\0\0\0\0"),
+            Some("flac")
         );
+        assert_eq!(detect_container_magic(b"OggS\0\0\0\0\0\0\0\0"), Some("ogg"));
+        assert_eq!(
+            detect_container_magic(b"ID3\x03\0\0\0\0\0\0\0\0"),
+            Some("mp3")
+        );
+        assert_eq!(detect_container_magic(b"\0\0\0\x18ftypM4A "), Some("m4a"));
         assert!(!looks_like_audio_magic(b"<html><body>404</body></html>"));
     }
 
@@ -765,17 +797,35 @@ mod tests {
             "FileHash": "ABCDEF123456", "SongName": "晴天", "SingerName": "周杰伦", "Duration": 269
         }))
         .unwrap();
-        let p1 = build_target_path(dir.path(), "{artist} - {title} [{quality}]", &song, None, "320", "mp3", false);
+        let p1 = build_target_path(
+            dir.path(),
+            "{artist} - {title} [{quality}]",
+            &song,
+            None,
+            "320",
+            "mp3",
+            false,
+        );
         std::fs::write(&p1, b"existing").unwrap();
-        let p2 = build_target_path(dir.path(), "{artist} - {title} [{quality}]", &song, None, "320", "mp3", false);
+        let p2 = build_target_path(
+            dir.path(),
+            "{artist} - {title} [{quality}]",
+            &song,
+            None,
+            "320",
+            "mp3",
+            false,
+        );
         assert_ne!(p1, p2);
         assert_eq!(std::fs::read(&p1).unwrap(), b"existing");
     }
 
     #[test]
     fn fake_lossless_and_preview_duration_blocked() {
-        let mut cfg = crate::config::AppConfig::default();
-        cfg.format = crate::config::OutputFormat::Flac;
+        let mut cfg = crate::config::AppConfig {
+            format: crate::config::OutputFormat::Flac,
+            ..crate::config::AppConfig::default()
+        };
         let song = Song::from_search_value(&serde_json::json!({
             "FileHash": "ABC", "SongName": "晴天", "SingerName": "周杰伦", "Duration": 269
         }))

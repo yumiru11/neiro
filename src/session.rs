@@ -42,7 +42,11 @@ fn random_mac() -> String {
     for b in &mut bytes[1..] {
         *b = (rand::RngCore::next_u32(&mut rand::rngs::OsRng) & 0xff) as u8;
     }
-    bytes.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
+    bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":")
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -72,7 +76,14 @@ impl std::fmt::Debug for PlatformSession {
             .field("mid", &self.mid)
             .field("dev", &self.dev)
             .field("dfid", &self.dfid)
-            .field("token", &if self.token.is_empty() { "" } else { "<redacted>" })
+            .field(
+                "token",
+                &if self.token.is_empty() {
+                    ""
+                } else {
+                    "<redacted>"
+                },
+            )
             .field("userid", &self.userid)
             .field("t1", &if self.t1.is_empty() { "" } else { "<redacted>" })
             .field("nickname", &self.nickname)
@@ -109,7 +120,11 @@ impl PlatformSession {
     }
 
     pub fn dfid_or_dash(&self) -> &str {
-        if self.dfid.is_empty() { "-" } else { &self.dfid }
+        if self.dfid.is_empty() {
+            "-"
+        } else {
+            &self.dfid
+        }
     }
 
     pub fn userid_param(&self) -> String {
@@ -229,7 +244,8 @@ impl SessionStore {
             return Ok(s.clone());
         }
         let s = PlatformSession::new_device();
-        file.platforms.insert(platform.as_str().to_string(), s.clone());
+        file.platforms
+            .insert(platform.as_str().to_string(), s.clone());
         file.last_platform = Some(platform);
         self.write_disk_locked(&file)?;
         Ok(s)
@@ -303,15 +319,24 @@ mod tests {
                 s.userid = 999;
             })
             .unwrap();
-        assert_eq!(store.snapshot(Platform::Lite).unwrap().token, "lite-secret-token");
-        assert_eq!(store.snapshot(Platform::Standard).unwrap().token, "std-secret-token");
+        assert_eq!(
+            store.snapshot(Platform::Lite).unwrap().token,
+            "lite-secret-token"
+        );
+        assert_eq!(
+            store.snapshot(Platform::Standard).unwrap().token,
+            "std-secret-token"
+        );
         store.clear_platform(Platform::Lite).unwrap();
         let after = store.snapshot(Platform::Lite).unwrap();
         assert!(after.token.is_empty());
         assert_eq!(after.guid, s_init.guid);
         assert_eq!(after.dev, s_init.dev);
         assert_eq!(after.dfid, "dfid-lite");
-        assert_eq!(store.snapshot(Platform::Standard).unwrap().token, "std-secret-token");
+        assert_eq!(
+            store.snapshot(Platform::Standard).unwrap().token,
+            "std-secret-token"
+        );
 
         #[cfg(unix)]
         {
@@ -336,10 +361,9 @@ mod tests {
 
     #[test]
     fn loose_userid_accepts_string_and_number() {
-        let a: PlatformSession = serde_json::from_str(
-            r#"{"guid":"g","mid":"m","dev":"d","mac":"m","userid":"12345"}"#,
-        )
-        .unwrap();
+        let a: PlatformSession =
+            serde_json::from_str(r#"{"guid":"g","mid":"m","dev":"d","mac":"m","userid":"12345"}"#)
+                .unwrap();
         assert_eq!(a.userid, 12345);
     }
 }

@@ -96,7 +96,10 @@ impl Quality {
 
     /// 已知大概率应为无损编码的档位（用于提示“疑似静默降级”；最终仍以 magic/ffprobe 判定）。
     pub const fn expects_lossless_hint(self) -> bool {
-        matches!(self, Self::Flac | Self::High | Self::ViperAtmos | Self::ViperTape)
+        matches!(
+            self,
+            Self::Flac | Self::High | Self::ViperAtmos | Self::ViperTape
+        )
     }
 
     pub fn privilege_levels(self) -> &'static [i64] {
@@ -181,7 +184,9 @@ pub fn format_size(bytes: u64) -> String {
 pub fn parse_account_vip(payload_data: &Value, logged_in: bool) -> AccountVipStatus {
     let obj = payload_data.as_object();
     let has_any = obj
-        .map(|o| o.contains_key("vip_type") || o.contains_key("user_type") || o.contains_key("busi_vip"))
+        .map(|o| {
+            o.contains_key("vip_type") || o.contains_key("user_type") || o.contains_key("busi_vip")
+        })
         .unwrap_or(false);
     if !has_any {
         return AccountVipStatus {
@@ -259,16 +264,24 @@ fn pick_relate_entry<'a>(goods: &[&'a Value], q: Quality, prefer_mp3: bool) -> O
     if by_q.is_empty() {
         return None;
     }
-    if prefer_mp3 {
-        if let Some(hit) = by_q.iter().copied().find(|g| {
-            let ext = loose_str(g.get("info").and_then(|i| i.get("extname")).or_else(|| g.get("extname")));
+    if prefer_mp3
+        && let Some(hit) = by_q.iter().copied().find(|g| {
+            let ext = loose_str(
+                g.get("info")
+                    .and_then(|i| i.get("extname"))
+                    .or_else(|| g.get("extname")),
+            );
             ext.eq_ignore_ascii_case("mp3") || loose_i64(g.get("level")) == 2
-        }) {
-            return Some(hit);
-        }
+        })
+    {
+        return Some(hit);
     }
     for lv in q.privilege_levels() {
-        if let Some(hit) = by_q.iter().copied().find(|g| loose_i64(g.get("level")) == *lv) {
+        if let Some(hit) = by_q
+            .iter()
+            .copied()
+            .find(|g| loose_i64(g.get("level")) == *lv)
+        {
             return Some(hit);
         }
     }
@@ -283,9 +296,7 @@ pub fn parse_privilege(
     let data_arr = resp.get("data").and_then(Value::as_array);
     let resource = data_arr.and_then(|arr| {
         arr.iter()
-            .find(|item| {
-                loose_str(item.get("hash")).eq_ignore_ascii_case(&song.hash)
-            })
+            .find(|item| loose_str(item.get("hash")).eq_ignore_ascii_case(&song.hash))
             .or_else(|| arr.first())
     });
     let goods_values: Vec<Value> = resource
@@ -333,8 +344,7 @@ pub fn parse_privilege(
                         Some(ogg)
                     } else {
                         let l1 = goods_refs.iter().find(|g| {
-                            loose_str(g.get("quality")) == "128"
-                                && loose_i64(g.get("level")) == 1
+                            loose_str(g.get("quality")) == "128" && loose_i64(g.get("level")) == 1
                         });
                         l1.map(|g| loose_str(g.get("hash")))
                             .filter(|h| !h.is_empty() && h != &primary)
@@ -491,7 +501,10 @@ mod tests {
         assert_eq!("hi-res".parse::<Quality>().unwrap(), Quality::High);
         assert_eq!("atmos".parse::<Quality>().unwrap(), Quality::ViperAtmos);
         assert!("999".parse::<Quality>().is_err());
-        assert_eq!("best".parse::<QualitySelection>().unwrap(), QualitySelection::Best);
+        assert_eq!(
+            "best".parse::<QualitySelection>().unwrap(),
+            QualitySelection::Best
+        );
     }
 
     #[test]

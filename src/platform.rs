@@ -132,7 +132,10 @@ mod tests {
     #[test]
     fn platform_ids_are_isolated() {
         assert_ne!(Platform::Standard.appid(), Platform::Lite.appid());
-        assert_ne!(Platform::Standard.android_salt(), Platform::Lite.android_salt());
+        assert_ne!(
+            Platform::Standard.android_salt(),
+            Platform::Lite.android_salt()
+        );
         assert_ne!(Platform::Standard.key_salt(), Platform::Lite.key_salt());
         assert_eq!("lite".parse::<Platform>().unwrap(), Platform::Lite);
         assert_eq!(Platform::Lite.app_name(), "酷狗概念版 App");

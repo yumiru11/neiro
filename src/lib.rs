@@ -17,8 +17,8 @@ pub mod lyric;
 pub mod metadata;
 pub mod model;
 pub mod platform;
-pub mod quality;
 pub mod qr;
+pub mod quality;
 pub mod session;
 pub mod tui;
 

@@ -25,7 +25,9 @@ pub enum Error {
         message: String,
     },
 
-    #[error("触发平台安全验证（SSA）：{0}。请在官方 App 完成验证或重新扫码登录，本工具不伪造滑块/行为指纹。")]
+    #[error(
+        "触发平台安全验证（SSA）：{0}。请在官方 App 完成验证或重新扫码登录，本工具不伪造滑块/行为指纹。"
+    )]
     SsaRequired(String),
 
     #[error("需要登录后才能执行此操作：{0}")]
@@ -121,10 +123,7 @@ impl Error {
 pub fn safe_endpoint(url: &str) -> String {
     match url::Url::parse(url) {
         Ok(u) => {
-            let port = u
-                .port()
-                .map(|p| format!(":{p}"))
-                .unwrap_or_default();
+            let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
             format!(
                 "{}://{}{}{}",
                 u.scheme(),
@@ -149,10 +148,15 @@ pub fn summarize_api_json(value: &Value) -> String {
         }
     }
     for key in ["status", "error_code", "errno", "code"] {
-        if let Some(v) = value.get(key) {
-            if v.is_number() || v.is_string() {
-                fields.push(format!("{key}={}", v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())));
-            }
+        if let Some(v) = value.get(key)
+            && (v.is_number() || v.is_string())
+        {
+            fields.push(format!(
+                "{key}={}",
+                v.as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| v.to_string())
+            ));
         }
     }
     if fields.is_empty() {

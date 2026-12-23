@@ -64,10 +64,7 @@ pub struct JobOverrides {
 impl JobOverrides {
     pub fn from_config(cfg: &AppConfig) -> Self {
         Self {
-            selection: cfg
-                .quality
-                .parse()
-                .unwrap_or(QualitySelection::Best),
+            selection: cfg.quality.parse().unwrap_or(QualitySelection::Best),
             format: cfg.format,
             bitrate: cfg.bitrate.clone(),
             channels: cfg.channels,
@@ -167,12 +164,12 @@ pub async fn download_one(
         let mut one = [song.clone()];
         if client.enrich_kmr(&mut one).await.unwrap_or(0) > 0 {
             for q in &qualities {
-                if !hash_attempts.iter().any(|(aq, _, _)| aq == q) {
-                    if let Some(h) = one[0].hash_for(q.as_param()) {
-                        if !h.is_empty() && seen_hashes.insert(h.to_ascii_lowercase()) {
-                            hash_attempts.push((*q, h.to_string(), false));
-                        }
-                    }
+                if !hash_attempts.iter().any(|(aq, _, _)| aq == q)
+                    && let Some(h) = one[0].hash_for(q.as_param())
+                    && !h.is_empty()
+                    && seen_hashes.insert(h.to_ascii_lowercase())
+                {
+                    hash_attempts.push((*q, h.to_string(), false));
                 }
             }
         }
@@ -184,12 +181,11 @@ pub async fn download_one(
             if !qualities.contains(&q) {
                 continue;
             }
-            if let Some(acc) = accesses.iter().find(|a| a.quality == q) {
-                if let Some(alt) = acc.alt_hash.as_deref().filter(|s| !s.is_empty()) {
-                    if seen_hashes.insert(alt.to_ascii_lowercase()) {
-                        hash_attempts.push((q, alt.to_string(), true));
-                    }
-                }
+            if let Some(acc) = accesses.iter().find(|a| a.quality == q)
+                && let Some(alt) = acc.alt_hash.as_deref().filter(|s| !s.is_empty())
+                && seen_hashes.insert(alt.to_ascii_lowercase())
+            {
+                hash_attempts.push((q, alt.to_string(), true));
             }
         }
     }
@@ -206,7 +202,9 @@ pub async fn download_one(
 
     let mut errors: Vec<String> = Vec::new();
     let max_attempts = hash_attempts.len().min(8);
-    for (attempt_idx, (q, hash, is_ogg_hash)) in hash_attempts.into_iter().take(max_attempts).enumerate() {
+    for (attempt_idx, (q, hash, is_ogg_hash)) in
+        hash_attempts.into_iter().take(max_attempts).enumerate()
+    {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -247,7 +245,8 @@ pub async fn download_one(
         };
 
         // 音频下载与歌词/封面拉取并发执行，取消信号可随时打断
-        let audio_fut = download_urls_to_file(client, &stream.urls, &tmp_dl, progress, cancel, &job_cfg);
+        let audio_fut =
+            download_urls_to_file(client, &stream.urls, &tmp_dl, progress, cancel, &job_cfg);
         let lyrics_fut = fetch_lyrics_optional(client, song, &job_cfg);
         let cover_fut = fetch_cover_optional(client, song, &job_cfg);
         tokio::pin!(audio_fut);
@@ -261,8 +260,13 @@ pub async fn download_one(
         };
 
         if let Err(e) = joined.0 {
+            if matches!(e, Error::Cancelled) || cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
             errors.push(format!("{q_label} 下载失败：{}", short_err(&e)));
-            progress(DownloadEvent::Warning(format!("{q_label} 下载失败，尝试下一候选（如有）")));
+            progress(DownloadEvent::Warning(format!(
+                "{q_label} 下载失败，尝试下一候选（如有）"
+            )));
             if matches!(e, Error::SsaRequired(_)) {
                 return Err(e);
             }
@@ -304,12 +308,9 @@ pub async fn download_one(
                 None
             }
         };
-        if job_cfg.embed_lyrics || job_cfg.write_lrc {
-            if lyrics_ref.is_none() {
-                extra_warnings.push(
-                    "未找到时长、歌名与歌手均匹配的歌词，已跳过歌词内嵌（避免写入错词）".into(),
-                );
-            }
+        if (job_cfg.embed_lyrics || job_cfg.write_lrc) && lyrics_ref.is_none() {
+            extra_warnings
+                .push("未找到时长、歌名与歌手均匹配的歌词，已跳过歌词内嵌（避免写入错词）".into());
         }
         let cover_ref: Option<CoverData> = match joined.2 {
             Ok(v) => v,
@@ -520,7 +521,9 @@ async fn download_single_url(
             .map_err(|e| Error::io_path(dest, e))?;
         written += bytes.len() as u64;
 
-        if last_report.elapsed() >= Duration::from_millis(120) || total.map(|t| written >= t).unwrap_or(false) {
+        if last_report.elapsed() >= Duration::from_millis(120)
+            || total.map(|t| written >= t).unwrap_or(false)
+        {
             let secs = start.elapsed().as_secs_f64().max(0.001);
             let speed = (written as f64 / secs) as u64;
             progress(DownloadEvent::Bytes {
@@ -535,19 +538,21 @@ async fn download_single_url(
     drop(file);
 
     if !magic_checked {
-        return Err(Error::Verification("下载文件为空或不足 12 字节文件头".into()));
+        return Err(Error::Verification(
+            "下载文件为空或不足 12 字节文件头".into(),
+        ));
     }
     if written < 1024 {
         return Err(Error::Verification(format!(
             "下载文件仅 {written} 字节，不可能是完整音频"
         )));
     }
-    if let Some(t) = total {
-        if written != t {
-            return Err(Error::Verification(format!(
-                "下载字节数不完整（收到 {written}，Content-Length 期望 {t}）"
-            )));
-        }
+    if let Some(t) = total
+        && written != t
+    {
+        return Err(Error::Verification(format!(
+            "下载字节数不完整（收到 {written}，Content-Length 期望 {t}）"
+        )));
     }
     Ok(written)
 }
@@ -560,7 +565,9 @@ pub struct BatchSummary {
     pub cancelled: Vec<String>,
 }
 
-pub fn summary_from_results(results: Vec<(String, Result<crate::model::ExportOutcome>)>) -> BatchSummary {
+pub fn summary_from_results(
+    results: Vec<(String, Result<crate::model::ExportOutcome>)>,
+) -> BatchSummary {
     let mut s = BatchSummary::default();
     for (label, res) in results {
         match res {

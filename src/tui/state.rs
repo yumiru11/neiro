@@ -22,7 +22,10 @@ pub fn song_key(song: &Song) -> String {
     if !song.hash.trim().is_empty() {
         song.hash.trim().to_ascii_lowercase()
     } else {
-        format!("mix:{}:album_audio:{}", song.mix_song_id, song.album_audio_id)
+        format!(
+            "mix:{}:album_audio:{}",
+            song.mix_song_id, song.album_audio_id
+        )
     }
 }
 
@@ -120,7 +123,9 @@ pub struct DownloadTask {
 
 impl DownloadTask {
     pub fn progress_ratio(&self) -> Option<f64> {
-        self.total.filter(|t| *t > 0).map(|t| (self.downloaded as f64 / t as f64).min(1.0))
+        self.total
+            .filter(|t| *t > 0)
+            .map(|t| (self.downloaded as f64 / t as f64).min(1.0))
     }
 }
 
@@ -312,9 +317,20 @@ impl Modal {
 
 #[derive(Debug, Clone)]
 pub enum AppCommand {
-    Search { id: u64, query: String, page: u32 },
-    LoadPreview { key: String, song: Song, epoch: u64 },
-    Enqueue { songs: Vec<Song>, overrides: JobOverrides },
+    Search {
+        id: u64,
+        query: String,
+        page: u32,
+    },
+    LoadPreview {
+        key: String,
+        song: Song,
+        epoch: u64,
+    },
+    Enqueue {
+        songs: Vec<Song>,
+        overrides: JobOverrides,
+    },
     StartLogin,
     Logout,
     RefreshAccount,
@@ -349,7 +365,13 @@ pub enum AppEvent {
     },
     QrEvent(crate::api::QrEvent),
     LoginFinished {
-        result: Result<(crate::session::PlatformSession, Option<crate::model::AccountVipStatus>), String>,
+        result: Result<
+            (
+                crate::session::PlatformSession,
+                Option<crate::model::AccountVipStatus>,
+            ),
+            String,
+        >,
         cancelled: bool,
     },
     DownloadProgress {
@@ -384,13 +406,8 @@ pub fn compute_regions(area: Rect, view: ViewMode, narrow_show_detail: bool) -> 
         return None;
     }
     let header_h = if area.height >= 16 { 3 } else { 1 };
-    let export_h = if area.height >= 22 {
-        3
-    } else if area.height >= 14 {
-        2
-    } else {
-        1
-    };
+    // 带边框导出栏至少需要 3 行（上下边框各 1 行 + 内容 1 行），否则退化为 1 行无边框紧凑栏
+    let export_h = if area.height >= 14 { 3 } else { 1 };
     let chunks = ratatui::layout::Layout::default()
         .direction(ratatui::layout::Direction::Vertical)
         .constraints([
@@ -725,12 +742,18 @@ impl App {
         if !force && self.preview_inflight.contains(&key) {
             return None;
         }
-        let epoch = self.preview_epochs.get(&key).copied().unwrap_or(0).wrapping_add(1);
+        let epoch = self
+            .preview_epochs
+            .get(&key)
+            .copied()
+            .unwrap_or(0)
+            .wrapping_add(1);
         self.preview_epochs.insert(key.clone(), epoch);
         self.preview_inflight.insert(key.clone());
         self.last_preview_key = Some(key.clone());
         if force || !self.quality_cache.contains_key(&key) {
-            self.quality_cache.insert(key.clone(), QualityPreview::Loading);
+            self.quality_cache
+                .insert(key.clone(), QualityPreview::Loading);
         }
         if force || !self.lyric_cache.contains_key(&key) {
             self.lyric_cache.insert(key.clone(), LyricPreview::Loading);
@@ -801,7 +824,10 @@ impl App {
                         self.status_message = if songs.is_empty() {
                             format!("未找到与「{query}」匹配的歌曲")
                         } else {
-                            format!("「{query}」找到 {} 首（第 {page} 页，PgDn 翻页）", songs.len())
+                            format!(
+                                "「{query}」找到 {} 首（第 {page} 页，PgDn 翻页）",
+                                songs.len()
+                            )
                         };
                         self.songs = songs;
                     }
@@ -881,11 +907,15 @@ impl App {
                     if let Some(Modal::Login { status: s, .. }) = self.modal.as_mut() {
                         *s = match status {
                             crate::api::QrStatus::Waiting => format!("等待扫码… {message}"),
-                            crate::api::QrStatus::Scanned => format!("已扫码，请在手机上确认… {message}"),
+                            crate::api::QrStatus::Scanned => {
+                                format!("已扫码，请在手机上确认… {message}")
+                            }
                             crate::api::QrStatus::Expired => {
                                 "二维码已过期，按 r 重新生成，Esc 关闭".to_string()
                             }
-                            crate::api::QrStatus::Success { .. } => "登录成功，正在保存会话…".to_string(),
+                            crate::api::QrStatus::Success { .. } => {
+                                "登录成功，正在保存会话…".to_string()
+                            }
                         };
                     }
                 }
@@ -963,7 +993,8 @@ impl App {
                     if cancelled {
                         task.status = TaskStatus::Cancelled;
                         task.stage = "已取消".into();
-                        self.status_message = format!("已取消：{} - {}", task.song.artist, task.song.title);
+                        self.status_message =
+                            format!("已取消：{} - {}", task.song.artist, task.song.title);
                     } else {
                         match result {
                             Ok(out) => {
@@ -972,7 +1003,11 @@ impl App {
                                 task.summary = Some(format!(
                                     "{} · {} · 标签{} 歌词{} 封面{}",
                                     out.actual_quality_label,
-                                    if out.transcoded { "已转码" } else { "原编码直出" },
+                                    if out.transcoded {
+                                        "已转码"
+                                    } else {
+                                        "原编码直出"
+                                    },
                                     if out.tags_written { "✓" } else { "✗" },
                                     if out.lyrics_embedded { "✓" } else { "-" },
                                     if out.cover_embedded { "✓" } else { "-" },
@@ -1044,13 +1079,19 @@ impl App {
 
     pub fn handle_paste(&mut self, text: &str) -> Vec<AppCommand> {
         if self.input_mode && self.modal.is_none() {
-            let cleaned: String = text
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(200)
-                .collect();
+            let cleaned: String = text.chars().filter(|c| !c.is_control()).take(200).collect();
             self.search_input.insert_str(self.cursor, &cleaned);
             self.cursor += cleaned.len();
+        } else if let Some(Modal::ExportConfig {
+            edit_dir: true,
+            dir_buf,
+            ..
+        }) = self.modal.as_mut()
+        {
+            // 导出弹窗的目录行编辑同样支持括号粘贴，过滤控制字符并限制长度
+            for c in text.chars().filter(|c| !c.is_control()).take(512) {
+                dir_buf.push(c);
+            }
         }
         Vec::new()
     }
@@ -1108,21 +1149,24 @@ impl App {
                 }
             }
             KeyCode::Char('j') | KeyCode::Down => {
-                if self.focus == FocusPane::Detail && !narrow || (narrow && self.narrow_show_detail) {
+                if self.focus == FocusPane::Detail && !narrow || (narrow && self.narrow_show_detail)
+                {
                     self.detail_scroll = self.detail_scroll.saturating_add(1);
                 } else {
                     self.move_selection(1);
                 }
             }
             KeyCode::Char('k') | KeyCode::Up => {
-                if self.focus == FocusPane::Detail && !narrow || (narrow && self.narrow_show_detail) {
+                if self.focus == FocusPane::Detail && !narrow || (narrow && self.narrow_show_detail)
+                {
                     self.detail_scroll = self.detail_scroll.saturating_sub(1);
                 } else {
                     self.move_selection(-1);
                 }
             }
             KeyCode::PageDown => {
-                if self.focus == FocusPane::Detail && !narrow || (narrow && self.narrow_show_detail) {
+                if self.focus == FocusPane::Detail && !narrow || (narrow && self.narrow_show_detail)
+                {
                     self.detail_scroll = self.detail_scroll.saturating_add(8);
                 } else if self.view == ViewMode::Search
                     && self.page * 30 + 30 <= 300
@@ -1138,7 +1182,8 @@ impl App {
                 }
             }
             KeyCode::PageUp => {
-                if self.focus == FocusPane::Detail && !narrow || (narrow && self.narrow_show_detail) {
+                if self.focus == FocusPane::Detail && !narrow || (narrow && self.narrow_show_detail)
+                {
                     self.detail_scroll = self.detail_scroll.saturating_sub(8);
                 } else if self.view == ViewMode::Search
                     && self.selected == 0
@@ -1169,14 +1214,14 @@ impl App {
                 }
             }
             KeyCode::Char(' ') => {
-                if self.view == ViewMode::Search {
-                    if let Some(song) = self.current_song() {
-                        let key = song_key(song);
-                        if !self.selected_keys.remove(&key) {
-                            self.selected_keys.insert(key);
-                        }
-                        self.move_selection(1);
+                if self.view == ViewMode::Search
+                    && let Some(song) = self.current_song()
+                {
+                    let key = song_key(song);
+                    if !self.selected_keys.remove(&key) {
+                        self.selected_keys.insert(key);
                     }
+                    self.move_selection(1);
                 }
             }
             KeyCode::Enter => self.open_export_modal(),
@@ -1185,8 +1230,7 @@ impl App {
                 if !songs.is_empty() {
                     let ov = self.settings.to_overrides(&self.base_cfg);
                     let count = songs.len();
-                    self.status_message =
-                        format!("已将 {count} 首加入下载队列（按 2 查看进度）");
+                    self.status_message = format!("已将 {count} 首加入下载队列（按 2 查看进度）");
                     cmds.push(AppCommand::Enqueue {
                         songs,
                         overrides: ov,
@@ -1219,11 +1263,7 @@ impl App {
             }
             KeyCode::Char('L') => {
                 self.settings.embed_lyrics = !self.settings.embed_lyrics;
-                if !self.settings.embed_lyrics {
-                    self.settings.write_lrc = false;
-                } else {
-                    self.settings.write_lrc = true;
-                }
+                self.settings.write_lrc = self.settings.embed_lyrics;
             }
             KeyCode::Char('o') => {
                 self.settings.write_lrc = !self.settings.write_lrc;
@@ -1260,7 +1300,8 @@ impl App {
                     self.modal = Some(Modal::Confirm {
                         action: ConfirmAction::Logout,
                         title: format!("退出 {} 登录？", self.platform.app_name()),
-                        detail: "仅清除当前平台的 token/userid/t1，保留设备指纹与另一平台会话。".into(),
+                        detail: "仅清除当前平台的 token/userid/t1，保留设备指纹与另一平台会话。"
+                            .into(),
                     });
                 } else {
                     self.status_message = "当前平台未登录，按 u 扫码登录".into();
@@ -1286,7 +1327,8 @@ impl App {
                         self.cancel_task_by_id(id);
                         self.status_message = "已取消该歌曲正在进行的下载".into();
                     } else {
-                        self.status_message = "该歌曲当前没有活动下载任务（切到 2 队列视图管理）".into();
+                        self.status_message =
+                            "该歌曲当前没有活动下载任务（切到 2 队列视图管理）".into();
                     }
                 }
             }
@@ -1436,7 +1478,11 @@ impl App {
 
         match modal_kind {
             0 | 4 => match key.code {
-                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') | KeyCode::Enter | KeyCode::Char(' ') => {
+                KeyCode::Esc
+                | KeyCode::Char('q')
+                | KeyCode::Char('?')
+                | KeyCode::Enter
+                | KeyCode::Char(' ') => {
                     self.modal = None;
                 }
                 _ => {}
@@ -1625,7 +1671,9 @@ impl App {
         };
         match ev.kind {
             MouseEventKind::ScrollUp => {
-                if regions.detail.is_some_and(|r| point_in(r, ev.column, ev.row))
+                if regions
+                    .detail
+                    .is_some_and(|r| point_in(r, ev.column, ev.row))
                     && (self.focus == FocusPane::Detail || self.narrow_show_detail)
                 {
                     self.detail_scroll = self.detail_scroll.saturating_sub(3);
@@ -1635,7 +1683,9 @@ impl App {
                 }
             }
             MouseEventKind::ScrollDown => {
-                if regions.detail.is_some_and(|r| point_in(r, ev.column, ev.row))
+                if regions
+                    .detail
+                    .is_some_and(|r| point_in(r, ev.column, ev.row))
                     && (self.focus == FocusPane::Detail || self.narrow_show_detail)
                 {
                     self.detail_scroll = self.detail_scroll.saturating_add(3);
@@ -1645,7 +1695,10 @@ impl App {
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                if let Some(sb) = regions.search_box.filter(|r| point_in(*r, ev.column, ev.row)) {
+                if let Some(sb) = regions
+                    .search_box
+                    .filter(|r| point_in(*r, ev.column, ev.row))
+                {
                     let _ = sb;
                     self.input_mode = true;
                     self.view = ViewMode::Search;
@@ -1686,16 +1739,16 @@ impl App {
                     let tab_y = if det.height >= 5 { det.y + 1 } else { det.y };
                     if ev.row == tab_y && det.width > 0 {
                         let inner_w = det.width.saturating_sub(2);
-                    if inner_w > 0 {
-                        let tab_area = Rect::new(det.x + 1, tab_y, inner_w, 1);
-                        for (i, r) in detail_tab_rects(tab_area).iter().enumerate() {
-                            if point_in(*r, ev.column, ev.row) {
-                                self.detail_tab = DetailTab::ALL[i];
-                                break;
+                        if inner_w > 0 {
+                            let tab_area = Rect::new(det.x + 1, tab_y, inner_w, 1);
+                            for (i, r) in detail_tab_rects(tab_area).iter().enumerate() {
+                                if point_in(*r, ev.column, ev.row) {
+                                    self.detail_tab = DetailTab::ALL[i];
+                                    break;
+                                }
                             }
                         }
-                    }
-                    self.detail_scroll = 0;
+                        self.detail_scroll = 0;
                     }
                 }
             }
@@ -1728,10 +1781,10 @@ pub fn compute_window_scroll(selected: usize, stored: usize, visible: usize) -> 
 pub fn detail_tab_rects(inner: Rect) -> [Rect; 4] {
     let w = inner.width as usize;
     let mut rects = [Rect::default(); 4];
-    for i in 0..4 {
+    for (i, rect) in rects.iter_mut().enumerate() {
         let x0 = i * w / 4;
         let x1 = (i + 1) * w / 4;
-        rects[i] = Rect::new(
+        *rect = Rect::new(
             inner.x.saturating_add(x0 as u16),
             inner.y,
             (x1 - x0) as u16,
@@ -1842,7 +1895,8 @@ pub fn visible_input_slice(input: &str, cursor: usize, max_width: usize) -> (Str
         acc.push(ch);
         w += cw;
     }
-    let cursor_offset = UnicodeWidthStr::width(&input[start..cursor]).min(max_width.saturating_sub(1));
+    let cursor_offset =
+        UnicodeWidthStr::width(&input[start..cursor]).min(max_width.saturating_sub(1));
     (acc, cursor_offset)
 }
 
@@ -1931,9 +1985,13 @@ mod tests {
     fn stale_search_and_stale_preview_events_are_ignored() {
         let mut app = App::new(&AppConfig::default());
         let c1 = app.start_search("旧关键词".into(), 1);
-        let AppCommand::Search { id: id1, .. } = c1 else { panic!() };
+        let AppCommand::Search { id: id1, .. } = c1 else {
+            panic!()
+        };
         let c2 = app.start_search("新关键词".into(), 1);
-        let AppCommand::Search { id: id2, .. } = c2 else { panic!() };
+        let AppCommand::Search { id: id2, .. } = c2 else {
+            panic!()
+        };
         app.apply_event(AppEvent::SearchResult {
             id: id1,
             query: "旧关键词".into(),
@@ -1957,12 +2015,23 @@ mod tests {
             epoch: 4,
             result: Err("旧请求".into()),
         });
-        assert!(matches!(app.lyric_cache.get(&key), Some(LyricPreview::Loading)));
+        assert!(matches!(
+            app.lyric_cache.get(&key),
+            Some(LyricPreview::Loading)
+        ));
     }
 
     #[test]
     fn narrow_layout_regions_never_overlap_or_panic() {
-        for (w, h) in [(39, 20), (40, 10), (60, 15), (79, 24), (80, 24), (120, 30), (20, 5)] {
+        for (w, h) in [
+            (39, 20),
+            (40, 10),
+            (60, 15),
+            (79, 24),
+            (80, 24),
+            (120, 30),
+            (20, 5),
+        ] {
             let area = Rect::new(0, 0, w, h);
             for view in [ViewMode::Search, ViewMode::Queue] {
                 for narrow_detail in [false, true] {

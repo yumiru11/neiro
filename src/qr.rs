@@ -13,8 +13,7 @@ pub fn qr_matrix(content: &str, quiet_zone: usize) -> Result<Vec<Vec<bool>>> {
     let mut grid = vec![vec![false; total]; total];
     for y in 0..width {
         for x in 0..width {
-            grid[y + quiet_zone][x + quiet_zone] =
-                matches!(colors[y * width + x], Color::Dark);
+            grid[y + quiet_zone][x + quiet_zone] = matches!(colors[y * width + x], Color::Dark);
         }
     }
     Ok(grid)
@@ -29,8 +28,7 @@ pub fn render_qr_ansi(content: &str) -> Result<String> {
     let mut y = 0;
     while y < rows {
         out.push_str("\x1b[0m");
-        for x in 0..grid[y].len() {
-            let top_dark = grid[y][x];
+        for (x, &top_dark) in grid[y].iter().enumerate() {
             let bot_dark = if y + 1 < rows { grid[y + 1][x] } else { false };
             // fg 控制上半块颜色，bg 控制下半块颜色
             let fg = if top_dark { 30 } else { 97 };
@@ -81,13 +79,19 @@ pub fn save_qr_png(content: &str, path: &std::path::Path) -> Result<()> {
             }
         }
     }
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|e| Error::io_path(parent, e))?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| Error::io_path(parent, e))?;
     }
-    image::save_buffer(path, buf.as_raw(), side as u32, side as u32, image::ColorType::L8)
-        .map_err(|e| Error::Tag(format!("保存二维码 PNG 失败：{e}")))?;
+    image::save_buffer(
+        path,
+        buf.as_raw(),
+        side as u32,
+        side as u32,
+        image::ColorType::L8,
+    )
+    .map_err(|e| Error::Tag(format!("保存二维码 PNG 失败：{e}")))?;
     Ok(())
 }
 

@@ -197,10 +197,10 @@ pub fn default_config_path() -> PathBuf {
 }
 
 pub fn default_session_path() -> PathBuf {
-    if let Ok(p) = std::env::var("KGDL_SESSION_FILE") {
-        if !p.trim().is_empty() {
-            return PathBuf::from(p);
-        }
+    if let Ok(p) = std::env::var("KGDL_SESSION_FILE")
+        && !p.trim().is_empty()
+    {
+        return PathBuf::from(p);
     }
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -255,24 +255,23 @@ impl AppConfig {
         endpoint_pairs: &[String],
         proxy: Option<&str>,
     ) -> Result<()> {
-        if let Ok(v) = std::env::var("KGDL_PROXY") {
-            if !v.trim().is_empty() && proxy.is_none() {
-                self.proxy = Some(v);
-            }
+        if let Ok(v) = std::env::var("KGDL_PROXY")
+            && !v.trim().is_empty()
+            && proxy.is_none()
+        {
+            self.proxy = Some(v);
         }
         if let Some(p) = proxy {
             self.proxy = Some(p.to_string());
         }
-        if let Ok(v) = std::env::var("KGDL_NERD_FONT") {
-            if let Ok(m) = v.parse() {
-                self.nerd_font = m;
-            }
+        if let Ok(v) = std::env::var("KGDL_NERD_FONT")
+            && let Ok(m) = v.parse()
+        {
+            self.nerd_font = m;
         }
         for pair in endpoint_pairs {
             let (k, v) = pair.split_once('=').ok_or_else(|| {
-                Error::InvalidArgument(format!(
-                    "--endpoint 需要 SERVICE=URL 格式，收到 {pair}"
-                ))
+                Error::InvalidArgument(format!("--endpoint 需要 SERVICE=URL 格式，收到 {pair}"))
             })?;
             self.endpoints.set(k, v)?;
         }
