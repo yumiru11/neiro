@@ -105,7 +105,7 @@ fn json_f64(v: Option<&Value>) -> f64 {
 }
 
 fn ffprobe_bin() -> PathBuf {
-    std::env::var("KGDL_FFPROBE")
+    std::env::var("NEIRO_FFPROBE")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
@@ -113,7 +113,7 @@ fn ffprobe_bin() -> PathBuf {
 }
 
 fn ffmpeg_bin() -> PathBuf {
-    std::env::var("KGDL_FFMPEG")
+    std::env::var("NEIRO_FFMPEG")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
@@ -588,7 +588,7 @@ pub fn write_atomic_file(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let tmp = parent.join(format!(
-        ".kgdl-sidecar-{}-{}.tmp",
+        ".neiro-sidecar-{}-{}.tmp",
         std::process::id(),
         rand::RngCore::next_u32(&mut rand::rngs::OsRng)
     ));
@@ -632,7 +632,7 @@ pub async fn finalize_export(
     if plan.need_transcode {
         let parent = final_path.parent().unwrap_or_else(|| Path::new("."));
         let trans_tmp = parent.join(format!(
-            ".kgdl-ff-{}-{}.{}",
+            ".neiro-ff-{}-{}.{}",
             std::process::id(),
             rand::RngCore::next_u32(&mut rand::rngs::OsRng),
             plan.target_ext

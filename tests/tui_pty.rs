@@ -1,7 +1,7 @@
 //! 真实伪终端（PTY）端到端 TUI 测试。
 //!
 //! 与 `tui_render.rs` 的 `TestBackend` 不同，这里通过 `portable-pty` 创建内核 PTY 并启动
-//! 编译后的真实 `kgdl` 二进制，再用 `vt100` 终端模拟器解析其真实 ANSI 输出。
+//! 编译后的真实 `neiro` 二进制，再用 `vt100` 终端模拟器解析其真实 ANSI 输出。
 //! 验证内容：
 //! - raw mode / alternate screen / bracketed paste / 光标隐藏与恢复的真实字节序列；
 //! - 中文括号粘贴（`Event::Paste`）+ UTF-8 组合键入 → Enter 搜索 → 防抖预览歌词；
@@ -121,7 +121,7 @@ impl PtyHarness {
             })
             .expect("openpty");
 
-        let mut cmd = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_kgdl"));
+        let mut cmd = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_neiro"));
         cmd.args(extra_args.iter().map(String::as_str));
         cmd.cwd(cwd);
         let path_var =
@@ -137,7 +137,7 @@ impl PtyHarness {
         let child = pair
             .slave
             .spawn_command(cmd)
-            .expect("spawn kgdl binary inside PTY");
+            .expect("spawn neiro binary inside PTY");
         // 关键：释放 slave 句柄，保证子进程退出后 master 端能收到 EIO/EOF。
         drop(pair.slave);
 

@@ -1,6 +1,6 @@
 # 参与贡献（CONTRIBUTING）
 
-感谢关注 `kgdl`！提交代码前请阅读本指南，确保改动符合项目的工程质量与合规边界。
+感谢关注 `neiro`！提交代码前请阅读本指南，确保改动符合项目的工程质量与合规边界。
 
 ## 开发环境
 
@@ -30,7 +30,7 @@ cargo test --all-targets
 | --- | --- |
 | `src/**` 内单元测试（35 个） | 签名/加密、会话隔离、歌词选优与 `[ti]/[ar]` 校验、音质与导出规则、封面模板、TUI 纯状态机 |
 | `tests/export_pipeline.rs`（12 个） | mock 服务端到端下载导出：零二次转码字节一致、假无损/试听/`hash_offset`/低码率/静默降档拦截、备用源回退、HTML magic 拦截、卡顿取消、5.1 下混与 WebP→PNG |
-| `tests/cli_e2e.rs`（5 个） | `CARGO_BIN_EXE_kgdl` 真实子进程：搜索 JSON/签名、按索引/hash 下载、dry-run、登录隔离与 `0600`/`0700` 权限、token 零泄露、覆盖失败保留旧文件 |
+| `tests/cli_e2e.rs`（5 个） | `CARGO_BIN_EXE_neiro` 真实子进程：搜索 JSON/签名、按索引/hash 下载、dry-run、登录隔离与 `0600`/`0700` 权限、token 零泄露、覆盖失败保留旧文件 |
 | `tests/tui_render.rs`（7 个 + 11 快照） | `ratatui::backend::TestBackend` 快照（宽/中/窄/极小尺寸、各弹窗）、Nerd Font Off 无私用区扫描、Esc 优先级、鼠标命中、防抖与过期事件丢弃 |
 | `tests/tui_pty.rs`（2 个） | `portable-pty` + `vt100` 真实伪终端驱动编译后的二进制：中文括号粘贴搜索、预览、入队下载落盘校验、`SIGWINCH` 缩放、`q`/`SIGTERM` 退出后 alternate screen/括号粘贴/光标恢复与 `stty` `icanon`/`echo` 恢复 |
 
@@ -50,5 +50,6 @@ INSTA_UPDATE=always cargo test --test tui_render
 
 ## Commit 与 PR 规范
 
-- Commit message 建议使用 Conventional Commits 风格（如 `feat:` / `fix:` / `test:` / `docs:` / `refactor:`），一次提交聚焦一个逻辑变更。
+- Commit message 遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/)（`feat:` / `fix:` / `refactor:` / `test:` / `docs:` / `chore:` 等），一次提交聚焦一个逻辑变更，破坏性变更使用 `feat!:` 或在正文注明 `BREAKING CHANGE:`。
+- 贡献到本项目的代码默认按根目录 `LICENSE` 的 MITNC-1.0 授权。请勿提交你无权再许可的第三方代码。
 - PR 描述中请说明：动机、行为变化、新增的测试覆盖，以及是否涉及上游协议或合规边界。

@@ -10,13 +10,13 @@ use common::{
     media_samples, mock_client, req_base_url, sample_song, song_search_item, standard_mock_router,
     strip_id3v2_len, tag_texts,
 };
-use kgdl::config::{ChannelMode, OutputFormat};
-use kgdl::downloader::{JobOverrides, download_one};
-use kgdl::error::Error;
-use kgdl::export::{build_export_plan, probe_audio};
-use kgdl::model::MediaProbeInfo;
-use kgdl::quality::{Quality, QualitySelection};
 use lofty::prelude::{Accessor, TaggedFileExt};
+use neiro::config::{ChannelMode, OutputFormat};
+use neiro::downloader::{JobOverrides, download_one};
+use neiro::error::Error;
+use neiro::export::{build_export_plan, probe_audio};
+use neiro::model::MediaProbeInfo;
+use neiro::quality::{Quality, QualitySelection};
 use serde_json::{Value, json};
 
 use std::collections::HashMap;
@@ -116,7 +116,7 @@ async fn spawn_pipeline_mock(song: &Song, opts: MockOpts) -> MockServer {
     .await
 }
 
-use kgdl::model::Song;
+use neiro::model::Song;
 
 fn lrc_text(title: &str, artist: &str) -> String {
     format!("[ti:{title}]\n[ar:{artist}]\n[00:00.00]故事的小黄花\n[00:02.50]从出生那年就飘着\n")
@@ -376,9 +376,9 @@ async fn flac_to_flac_direct_lossless_and_flac_to_mp3_transcode_labelled_honestl
 
 #[test]
 fn build_export_plan_blocks_fake_lossless_and_trial_duration_typed_errors() {
-    let mut cfg = kgdl::config::AppConfig {
+    let mut cfg = neiro::config::AppConfig {
         format: OutputFormat::Flac,
-        ..kgdl::config::AppConfig::default()
+        ..neiro::config::AppConfig::default()
     };
     let mut song = good_song();
     let mp3_probe = MediaProbeInfo {

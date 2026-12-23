@@ -149,7 +149,7 @@ pub fn default_output_dir() -> PathBuf {
     dirs::audio_dir()
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("kgdl")
+        .join("neiro")
 }
 
 impl Default for AppConfig {
@@ -192,19 +192,19 @@ impl Default for AppConfig {
 pub fn default_config_path() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("kgdl")
+        .join("neiro")
         .join("config.toml")
 }
 
 pub fn default_session_path() -> PathBuf {
-    if let Ok(p) = std::env::var("KGDL_SESSION_FILE")
+    if let Ok(p) = std::env::var("NEIRO_SESSION_FILE")
         && !p.trim().is_empty()
     {
         return PathBuf::from(p);
     }
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join(".kgdl")
+        .join(".neiro")
         .join("session.json")
 }
 
@@ -255,7 +255,7 @@ impl AppConfig {
         endpoint_pairs: &[String],
         proxy: Option<&str>,
     ) -> Result<()> {
-        if let Ok(v) = std::env::var("KGDL_PROXY")
+        if let Ok(v) = std::env::var("NEIRO_PROXY")
             && !v.trim().is_empty()
             && proxy.is_none()
         {
@@ -264,7 +264,7 @@ impl AppConfig {
         if let Some(p) = proxy {
             self.proxy = Some(p.to_string());
         }
-        if let Ok(v) = std::env::var("KGDL_NERD_FONT")
+        if let Ok(v) = std::env::var("NEIRO_NERD_FONT")
             && let Ok(m) = v.parse()
         {
             self.nerd_font = m;

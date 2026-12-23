@@ -1236,46 +1236,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kgdl"
-version = "0.1.0"
-dependencies = [
- "aes",
- "base64 0.22.1",
- "cbc",
- "cipher",
- "clap",
- "crossterm",
- "dirs",
- "flate2",
- "futures-util",
- "hex",
- "image",
- "insta",
- "lofty",
- "md-5",
- "num-bigint",
- "num-traits",
- "portable-pty",
- "qrcode",
- "rand 0.8.8",
- "ratatui",
- "regex",
- "reqwest",
- "rsa",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.24",
- "tokio",
- "tokio-util",
- "toml",
- "unicode-width 0.2.3",
- "url",
- "uuid",
- "vt100",
-]
-
-[[package]]
 name = "lab"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1490,6 +1450,46 @@ checksum = "ac9557c559cd6fc9867e122e20d2cbefc9ca29d80d027a8e39310920ed2f0a97"
 dependencies = [
  "num-traits",
  "pxfm",
+]
+
+[[package]]
+name = "neiro"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "base64 0.22.1",
+ "cbc",
+ "cipher",
+ "clap",
+ "crossterm",
+ "dirs",
+ "flate2",
+ "futures-util",
+ "hex",
+ "image",
+ "insta",
+ "lofty",
+ "md-5",
+ "num-bigint",
+ "num-traits",
+ "portable-pty",
+ "qrcode",
+ "rand 0.8.8",
+ "ratatui",
+ "regex",
+ "reqwest",
+ "rsa",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "unicode-width 0.2.3",
+ "url",
+ "uuid",
+ "vt100",
 ]
 
 [[package]]

@@ -28,7 +28,7 @@
 - 假无损拦截：请求无损却返回有损编码声明、或 `format=flac` 源为有损时直接报 `FakeLossless`；导出后 `ffprobe` 二次复核编码。
 - `320` 音质实测码率 <200kbps 判 `QualityDowngrade`；显式指定音质默认不静默降档（需显式 `--fallback` 并输出告警）。
 - 风控保护：遇 `ssa-code` 响应头或 `error_code=20028` 返回 `Error::SsaRequired`；不伪造滑块/`sid/edt`，不自动签到领 VIP，不解密 `.kgm/.kgma`。
-- 转码原子落盘与取消透传：卡顿下载可及时取消（`Error::Cancelled`），所有失败路径只清理 `.kgdl-*` 临时文件，不损坏既有目标文件。
+- 转码原子落盘与取消透传：卡顿下载可及时取消（`Error::Cancelled`），所有失败路径只清理 `.neiro-*` 临时文件，不损坏既有目标文件。
 
 ### 测试
 

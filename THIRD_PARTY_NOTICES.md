@@ -1,6 +1,6 @@
 # 第三方声明与开源许可（THIRD_PARTY_NOTICES）
 
-`kgdl` 本体以 **MIT OR Apache-2.0** 双许可证开源（见 `LICENSE-MIT`、`LICENSE-APACHE`）。
+`neiro` 本体以 **MIT OR Apache-2.0** 双许可证开源（见 `LICENSE-MIT`、`LICENSE-APACHE`）。
 
 ## 1. 参考的开源项目与代码来源边界
 
@@ -35,7 +35,7 @@
 
 ## 2. 外部命令行工具（运行期调用，非链接库）
 
-- **FFmpeg / ffprobe**：本项目通过子进程调用系统中的 `ffmpeg`（转码）与 `ffprobe`（探测编码/码率/声道/时长）。FFmpeg 通常采用 LGPL-2.1+ 或 GPL 许可，具体取决于用户本机安装的构建版本；`kgdl` 不静态或动态链接 FFmpeg 库，仅通过命令行交互。
+- **FFmpeg / ffprobe**：本项目通过子进程调用系统中的 `ffmpeg`（转码）与 `ffprobe`（探测编码/码率/声道/时长）。FFmpeg 通常采用 LGPL-2.1+ 或 GPL 许可，具体取决于用户本机安装的构建版本；`neiro` 不静态或动态链接 FFmpeg 库，仅通过命令行交互。
 
 ## 3. Rust crate 依赖许可概览
 
@@ -55,4 +55,4 @@
 | `MPL-2.0`（文件级弱 copyleft） | option-ext（dirs-sys 传递依赖）；termina（`MIT OR MPL-2.0` 可选宽松项） | `option-ext` 为未修改的依赖 crate，按 MPL-2.0 原样分发/编译 |
 | `WTFPL` | terminfo（仅 `portable-pty` dev 测试依赖，不进入发布二进制） | 公共领域风格许可 |
 
-> 注：dev-dependencies（`insta`、`portable-pty`、`vt100`、`tempfile` 等）只参与编译测试，不会链入 `kgdl` 发布二进制。
+> 注：dev-dependencies（`insta`、`portable-pty`、`vt100`、`tempfile` 等）只参与编译测试，不会链入 `neiro` 发布二进制。

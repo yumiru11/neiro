@@ -123,7 +123,7 @@ pub fn render(f: &mut Frame<'_>, app: &App) {
 fn render_tiny(f: &mut Frame<'_>, area: Rect, app: &App) {
     let lines = vec![
         Line::from(Span::styled(
-            format!("kgdl {}", Icons::new(app.nerd_font).logo()),
+            format!("neiro {}", Icons::new(app.nerd_font).logo()),
             Style::default().fg(accent()).add_modifier(Modifier::BOLD),
         )),
         Line::from("窗口尺寸过小，无法安全排版"),
@@ -145,7 +145,7 @@ fn render_header(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
         let platform = platform_badge(app);
         let active = app.active_task_count();
         let text = format!(
-            " {} kgdl │ {} │ {} │ 队列 {} │ / 搜索  ? 帮助 ",
+            " {} neiro │ {} │ {} │ 队列 {} │ / 搜索  ? 帮助 ",
             icons.logo(),
             platform,
             app.vip_label,
@@ -168,7 +168,7 @@ fn render_header(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
 
     let left = Line::from(vec![
         Span::styled(
-            format!("{} kgdl", icons.logo()),
+            format!("{} neiro", icons.logo()),
             Style::default().fg(accent()).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
@@ -578,7 +578,7 @@ fn welcome_lines(icons: Icons, width: u16) -> Vec<Line<'static>> {
     let mut v = vec![
         Line::from(""),
         Line::from(Span::styled(
-            format!("{pad}{} kgdl · 终端音质工作站", icons.logo()),
+            format!("{pad}{} neiro · 终端音质工作站", icons.logo()),
             Style::default().fg(accent()).add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
@@ -2048,7 +2048,7 @@ fn render_login_modal(
                 "窗口太小无法完整显示二维码。",
                 Style::default().fg(Color::Yellow),
             )),
-            Line::from("请放大终端窗口，或按 Esc 关闭后运行：kgdl login --qr-png qr.png"),
+            Line::from("请放大终端窗口，或按 Esc 关闭后运行：neiro login --qr-png qr.png"),
             Line::from(""),
             Line::from(Span::styled(
                 "扫码链接（可手动复制）：",

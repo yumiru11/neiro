@@ -236,7 +236,7 @@ pub async fn download_one(
         });
 
         let tmp_dl = job_cfg.output_dir.join(format!(
-            ".kgdl-dl-{}-{}.tmp",
+            ".neiro-dl-{}-{}.tmp",
             std::process::id(),
             rand::RngCore::next_u32(&mut rand::rngs::OsRng)
         ));

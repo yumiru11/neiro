@@ -1,4 +1,4 @@
-//! CLI 二进制端到端测试：通过 `CARGO_BIN_EXE_kgdl` 启动真实子进程，对接本地离线 mock 服务。
+//! CLI 二进制端到端测试：通过 `CARGO_BIN_EXE_neiro` 启动真实子进程，对接本地离线 mock 服务。
 
 mod common;
 
@@ -17,7 +17,7 @@ const H320: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const HFLAC: &str = "cccccccccccccccccccccccccccccccc";
 const LRC: &str = "[ti:晴天]\n[ar:周杰伦]\n[00:00.00]故事的小黄花\n[00:02.50]从出生那年就飘着\n";
 
-fn two_songs() -> Vec<kgdl::model::Song> {
+fn two_songs() -> Vec<neiro::model::Song> {
     let s1 = sample_song("晴天", "周杰伦", H128, H320, HFLAC, 10_000);
     let mut s2 = sample_song(
         "稻香",
@@ -32,7 +32,7 @@ fn two_songs() -> Vec<kgdl::model::Song> {
     vec![s1, s2]
 }
 
-async fn spawn_cli_mock(songs: Vec<kgdl::model::Song>) -> MockServer {
+async fn spawn_cli_mock(songs: Vec<neiro::model::Song>) -> MockServer {
     let samples = media_samples();
     let mp3_128 = MediaSamples::bytes(&samples.mp3_128);
     let flac_bytes = MediaSamples::bytes(&samples.flac);
@@ -102,14 +102,14 @@ fn global_args(server: &MockServer, session_file: &Path, platform: &str) -> Vec<
     v
 }
 
-async fn run_kgdl(
+async fn run_neiro(
     args: Vec<String>,
     extra_env: Vec<(String, String)>,
     cwd: &Path,
 ) -> std::process::Output {
     let cwd = cwd.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_kgdl"));
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_neiro"));
         cmd.args(&args)
             .current_dir(&cwd)
             .stdin(std::process::Stdio::null())
@@ -118,7 +118,7 @@ async fn run_kgdl(
         for (k, v) in extra_env {
             cmd.env(k, v);
         }
-        cmd.output().expect("执行 kgdl 子进程")
+        cmd.output().expect("执行 neiro 子进程")
     })
     .await
     .expect("join 子进程任务")
@@ -132,7 +132,7 @@ fn envs_for(dir: &Path, session: &Path) -> Vec<(String, String)> {
             dir.join(".config").display().to_string(),
         ),
         (
-            "KGDL_SESSION_FILE".to_string(),
+            "NEIRO_SESSION_FILE".to_string(),
             session.display().to_string(),
         ),
     ]
@@ -145,7 +145,7 @@ async fn search_json_signatures_and_appid_match_platform() {
     let session = dir.path().join("sess/session.json");
     let mut args = global_args(&server, &session, "lite");
     args.extend(["search", "晴天", "-n", "5", "--json"].map(str::to_string));
-    let out = run_kgdl(args, envs_for(dir.path(), &session), dir.path()).await;
+    let out = run_neiro(args, envs_for(dir.path(), &session), dir.path()).await;
     assert!(
         out.status.success(),
         "search 失败：{}",
@@ -176,7 +176,7 @@ async fn search_json_signatures_and_appid_match_platform() {
     // 标准版平台 appid=1005
     let mut args_std = global_args(&server, &session, "standard");
     args_std.extend(["search", "晴天", "--json"].map(str::to_string));
-    let out_std = run_kgdl(args_std, envs_for(dir.path(), &session), dir.path()).await;
+    let out_std = run_neiro(args_std, envs_for(dir.path(), &session), dir.path()).await;
     assert!(out_std.status.success());
     assert_eq!(
         server
@@ -215,7 +215,7 @@ async fn download_by_query_index_and_by_hash_and_dry_run_and_privilege() {
         ]
         .map(str::to_string),
     );
-    let out = run_kgdl(args, envs_for(dir.path(), &session), dir.path()).await;
+    let out = run_neiro(args, envs_for(dir.path(), &session), dir.path()).await;
     assert!(
         out.status.success(),
         "download 失败：\nstdout={}\nstderr={}",
@@ -259,7 +259,7 @@ async fn download_by_query_index_and_by_hash_and_dry_run_and_privilege() {
         ]
         .map(str::to_string),
     );
-    let out2 = run_kgdl(args2, envs_for(dir.path(), &session), dir.path()).await;
+    let out2 = run_neiro(args2, envs_for(dir.path(), &session), dir.path()).await;
     assert!(
         out2.status.success(),
         "按 hash 下载失败：{}",
@@ -295,7 +295,7 @@ async fn download_by_query_index_and_by_hash_and_dry_run_and_privilege() {
         ]
         .map(str::to_string),
     );
-    let out3 = run_kgdl(args3, envs_for(dir.path(), &session), dir.path()).await;
+    let out3 = run_neiro(args3, envs_for(dir.path(), &session), dir.path()).await;
     assert!(
         out3.status.success(),
         "dry-run 失败：{}",
@@ -316,7 +316,7 @@ async fn download_by_query_index_and_by_hash_and_dry_run_and_privilege() {
     // 4. privilege --hash --json
     let mut args4 = global_args(&server, &session, "lite");
     args4.extend(["privilege", "--hash", H128, "--json"].map(str::to_string));
-    let out4 = run_kgdl(args4, envs_for(dir.path(), &session), dir.path()).await;
+    let out4 = run_neiro(args4, envs_for(dir.path(), &session), dir.path()).await;
     assert!(out4.status.success());
     let pv: Value = serde_json::from_slice(&out4.stdout).unwrap();
     assert!(pv["qualities"].as_array().is_some_and(|a| !a.is_empty()));
@@ -330,14 +330,14 @@ async fn status_init_config_logout_and_non_tty_fallback() {
 
     // 非 TTY 无子命令：应提示并立即退出 0，不启动 TUI 卡死
     let args = global_args(&server, &session, "lite");
-    let out = run_kgdl(args, envs_for(dir.path(), &session), dir.path()).await;
+    let out = run_neiro(args, envs_for(dir.path(), &session), dir.path()).await;
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("当前非交互式终端，未启动 TUI"));
 
     // status --offline --json
     let mut sargs = global_args(&server, &session, "lite");
     sargs.extend(["status", "--offline", "--json"].map(str::to_string));
-    let sout = run_kgdl(sargs, envs_for(dir.path(), &session), dir.path()).await;
+    let sout = run_neiro(sargs, envs_for(dir.path(), &session), dir.path()).await;
     assert!(sout.status.success());
     let sv: Value = serde_json::from_slice(&sout.stdout).unwrap();
     assert_eq!(sv["platform"], "lite");
@@ -347,25 +347,25 @@ async fn status_init_config_logout_and_non_tty_fallback() {
     let cfg_path = dir.path().join("custom.toml");
     let mut iargs = global_args(&server, &session, "lite");
     iargs.extend(["init-config", "--path", &cfg_path.display().to_string()].map(str::to_string));
-    let iout = run_kgdl(iargs.clone(), envs_for(dir.path(), &session), dir.path()).await;
+    let iout = run_neiro(iargs.clone(), envs_for(dir.path(), &session), dir.path()).await;
     assert!(iout.status.success() && cfg_path.exists());
-    let loaded = kgdl::config::AppConfig::load(Some(&cfg_path)).unwrap();
+    let loaded = neiro::config::AppConfig::load(Some(&cfg_path)).unwrap();
     assert!(loaded.concurrency >= 1);
 
-    let iout2 = run_kgdl(iargs.clone(), envs_for(dir.path(), &session), dir.path()).await;
+    let iout2 = run_neiro(iargs.clone(), envs_for(dir.path(), &session), dir.path()).await;
     assert!(
         !iout2.status.success(),
         "不加 --force 重复 init-config 应报错"
     );
     let mut iforce = iargs;
     iforce.push("--force".into());
-    let iout3 = run_kgdl(iforce, envs_for(dir.path(), &session), dir.path()).await;
+    let iout3 = run_neiro(iforce, envs_for(dir.path(), &session), dir.path()).await;
     assert!(iout3.status.success(), "--force 应允许覆盖配置");
 
     // logout 未登录提示
     let mut largs = global_args(&server, &session, "lite");
     largs.push("logout".into());
-    let lout = run_kgdl(largs, envs_for(dir.path(), &session), dir.path()).await;
+    let lout = run_neiro(largs, envs_for(dir.path(), &session), dir.path()).await;
     assert!(lout.status.success());
     assert!(String::from_utf8_lossy(&lout.stdout).contains("本来就没有登录凭证"));
 }
@@ -453,7 +453,7 @@ async fn offline_qr_login_isolates_platforms_sets_0600_and_never_leaks_token() {
         ]
         .map(str::to_string),
     );
-    let out = run_kgdl(args, envs_for(dir.path(), &session), dir.path()).await;
+    let out = run_neiro(args, envs_for(dir.path(), &session), dir.path()).await;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "Lite 登录失败：\n{stdout}\n{stderr}");
@@ -483,7 +483,7 @@ async fn offline_qr_login_isolates_platforms_sets_0600_and_never_leaks_token() {
     // 2. 同一 session 文件登录标准版（不污染概念版）
     let mut sargs = global_args(&server, &session, "standard");
     sargs.extend(["login", "--timeout", "20"].map(str::to_string));
-    let sout = run_kgdl(sargs, envs_for(dir.path(), &session), dir.path()).await;
+    let sout = run_neiro(sargs, envs_for(dir.path(), &session), dir.path()).await;
     assert!(
         sout.status.success(),
         "Standard 登录失败：{}",
@@ -515,7 +515,7 @@ async fn offline_qr_login_isolates_platforms_sets_0600_and_never_leaks_token() {
     // 3. status --offline 对 standard 显示已登录且不泄露 token；对 lite 退出登录后不影响 standard
     let mut st = global_args(&server, &session, "standard");
     st.extend(["status", "--offline", "--json"].map(str::to_string));
-    let sto = run_kgdl(st, envs_for(dir.path(), &session), dir.path()).await;
+    let sto = run_neiro(st, envs_for(dir.path(), &session), dir.path()).await;
     assert!(sto.status.success());
     assert_eq!(
         serde_json::from_slice::<Value>(&sto.stdout).unwrap()["logged_in"],
@@ -525,7 +525,7 @@ async fn offline_qr_login_isolates_platforms_sets_0600_and_never_leaks_token() {
 
     let mut lg = global_args(&server, &session, "lite");
     lg.push("logout".into());
-    let lgo = run_kgdl(lg, envs_for(dir.path(), &session), dir.path()).await;
+    let lgo = run_neiro(lg, envs_for(dir.path(), &session), dir.path()).await;
     assert!(lgo.status.success());
     let raw2: Value = serde_json::from_str(&std::fs::read_to_string(&session).unwrap()).unwrap();
     assert_eq!(
@@ -574,7 +574,7 @@ async fn failed_overwrite_transcode_never_deletes_existing_good_file() {
     };
 
     // 第一次正常 FLAC -> MP3 转码成功，生成好的目标文件
-    let first = run_kgdl(base_args(&[]), envs_for(dir.path(), &session), dir.path()).await;
+    let first = run_neiro(base_args(&[]), envs_for(dir.path(), &session), dir.path()).await;
     assert!(
         first.status.success(),
         "首次转码应成功：{}",
@@ -584,7 +584,7 @@ async fn failed_overwrite_transcode_never_deletes_existing_good_file() {
     assert!(target.exists());
     let good_bytes = std::fs::read(&target).unwrap();
 
-    // 构造失败的假 ffmpeg 可执行脚本，通过 KGDL_FFMPEG 传给第二次子进程（不影响测试进程全局环境）
+    // 构造失败的假 ffmpeg 可执行脚本，通过 NEIRO_FFMPEG 传给第二次子进程（不影响测试进程全局环境）
     let fake_bin = dir.path().join("fake-ffmpeg.sh");
     std::fs::write(
         &fake_bin,
@@ -594,8 +594,8 @@ async fn failed_overwrite_transcode_never_deletes_existing_good_file() {
     std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let mut envs = envs_for(dir.path(), &session);
-    envs.push(("KGDL_FFMPEG".to_string(), fake_bin.display().to_string()));
-    let second = run_kgdl(base_args(&[]), envs, dir.path()).await;
+    envs.push(("NEIRO_FFMPEG".to_string(), fake_bin.display().to_string()));
+    let second = run_neiro(base_args(&[]), envs, dir.path()).await;
     assert_eq!(
         second.status.code(),
         Some(1),

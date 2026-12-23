@@ -262,17 +262,17 @@ impl KugouClient {
         }
         let ov = &cfg.endpoints;
         let map = [
-            (Service::Gateway, &ov.gateway, "KGDL_ENDPOINT_GATEWAY"),
-            (Service::Login, &ov.login, "KGDL_ENDPOINT_LOGIN"),
-            (Service::QrLogin, &ov.qr_login, "KGDL_ENDPOINT_QR_LOGIN"),
+            (Service::Gateway, &ov.gateway, "NEIRO_ENDPOINT_GATEWAY"),
+            (Service::Login, &ov.login, "NEIRO_ENDPOINT_LOGIN"),
+            (Service::QrLogin, &ov.qr_login, "NEIRO_ENDPOINT_QR_LOGIN"),
             (
                 Service::UserService,
                 &ov.user_service,
-                "KGDL_ENDPOINT_USER_SERVICE",
+                "NEIRO_ENDPOINT_USER_SERVICE",
             ),
-            (Service::Lyrics, &ov.lyrics, "KGDL_ENDPOINT_LYRICS"),
-            (Service::Vip, &ov.vip, "KGDL_ENDPOINT_VIP"),
-            (Service::Cover, &ov.cover, "KGDL_ENDPOINT_COVER"),
+            (Service::Lyrics, &ov.lyrics, "NEIRO_ENDPOINT_LYRICS"),
+            (Service::Vip, &ov.vip, "NEIRO_ENDPOINT_VIP"),
+            (Service::Cover, &ov.cover, "NEIRO_ENDPOINT_COVER"),
         ];
         for (service, opt, env_key) in map {
             if let Some(url) = opt {

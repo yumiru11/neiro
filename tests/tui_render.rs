@@ -4,16 +4,16 @@ mod common;
 
 use common::sample_song;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use kgdl::config::{AppConfig, NerdFontMode, OutputFormat};
-use kgdl::downloader::JobOverrides;
-use kgdl::model::{QualityAccess, ResolvedLyrics};
-use kgdl::platform::Platform;
-use kgdl::quality::Quality;
-use kgdl::tui::state::{
+use neiro::config::{AppConfig, NerdFontMode, OutputFormat};
+use neiro::downloader::JobOverrides;
+use neiro::model::{QualityAccess, ResolvedLyrics};
+use neiro::platform::Platform;
+use neiro::quality::Quality;
+use neiro::tui::state::{
     App, AppCommand, ConfirmAction, DetailTab, DownloadTask, LyricPreview, Modal, QualityPreview,
     RgbPreview, TaskStatus, ViewMode, compute_regions, detail_tab_rects, song_key,
 };
-use kgdl::tui::ui::render;
+use neiro::tui::ui::render;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
@@ -75,7 +75,7 @@ fn qa(q: Quality, hash: &str) -> QualityAccess {
     }
 }
 
-fn sample_songs() -> Vec<kgdl::model::Song> {
+fn sample_songs() -> Vec<neiro::model::Song> {
     let s1 = sample_song(
         "晴天",
         "周杰伦",
@@ -113,7 +113,7 @@ fn app_with_songs(width: u16, height: u16, nerd: NerdFontMode) -> (App, Rect) {
         nerd_font: nerd,
         ..AppConfig::default()
     };
-    cfg.output_dir = std::path::PathBuf::from("/tmp/kgdl-music");
+    cfg.output_dir = std::path::PathBuf::from("/tmp/neiro-music");
     let mut app = App::new(&cfg);
     let songs = sample_songs();
     app.search_input = "周杰伦 晴天".into();
@@ -155,7 +155,7 @@ fn app_with_songs(width: u16, height: u16, nerd: NerdFontMode) -> (App, Rect) {
     }
     app.cover_cache.insert(
         key0,
-        kgdl::tui::state::CoverPreview::Ready(RgbPreview {
+        neiro::tui::state::CoverPreview::Ready(RgbPreview {
             cols: 24,
             rows: 24,
             orig_width: 500,
@@ -239,7 +239,7 @@ fn make_task(id: u64, status: TaskStatus, downloaded: u64, total: u64) -> Downlo
         route: "direct".into(),
         output: if status == TaskStatus::Done {
             Some(std::path::PathBuf::from(format!(
-                "/tmp/kgdl-music/track-{id}.flac"
+                "/tmp/neiro-music/track-{id}.flac"
             )))
         } else {
             None
@@ -334,7 +334,7 @@ fn snapshots_wide_medium_narrow_tiny_and_modals() {
     {
         *u = url.to_string();
         matrix.clear();
-        matrix.extend(kgdl::qr::qr_matrix(url, 2).unwrap());
+        matrix.extend(neiro::qr::qr_matrix(url, 2).unwrap());
         *status = "等待扫码… 请使用「酷狗概念版 App」扫码".to_string();
     }
     lapp.login_busy = true;
@@ -428,7 +428,7 @@ fn nerd_font_off_has_no_private_use_in_any_modal_or_queue() {
     app.modal = None;
     app.handle_key(key('u'), vp);
     if let Some(Modal::Login { matrix, .. }) = app.modal.as_mut() {
-        *matrix = kgdl::qr::qr_matrix("https://example.com/qr", 2).unwrap();
+        *matrix = neiro::qr::qr_matrix("https://example.com/qr", 2).unwrap();
     }
     assert_no_private_use(&render_buf(&app, 120, 34), "login off");
 
@@ -460,15 +460,15 @@ fn esc_priority_chain_never_quits_app() {
     // 多选 + 焦点在 Detail
     app.handle_key(key(' '), vp);
     assert_eq!(app.selected_keys.len(), 1);
-    app.focus = kgdl::tui::state::FocusPane::Detail;
+    app.focus = neiro::tui::state::FocusPane::Detail;
     app.handle_key(code(KeyCode::Esc), vp);
     assert!(
         app.selected_keys.is_empty()
-            && app.focus == kgdl::tui::state::FocusPane::Detail
+            && app.focus == neiro::tui::state::FocusPane::Detail
             && !app.should_quit
     );
     app.handle_key(code(KeyCode::Esc), vp);
-    assert_eq!(app.focus, kgdl::tui::state::FocusPane::List);
+    assert_eq!(app.focus, neiro::tui::state::FocusPane::List);
     app.handle_key(code(KeyCode::Esc), vp);
     assert!(!app.should_quit, "无弹窗/输入态时 Esc 也不得直接退出 TUI");
 }
@@ -627,7 +627,7 @@ fn mouse_click_hits_search_list_rows_and_detail_tabs_and_scroll() {
     let qrect = rects[1]; // 音质权益
     app.handle_mouse(mouse_down(qrect.x + qrect.width / 2, qrect.y), vp);
     assert_eq!(app.detail_tab, DetailTab::Quality);
-    assert_eq!(app.focus, kgdl::tui::state::FocusPane::Detail);
+    assert_eq!(app.focus, neiro::tui::state::FocusPane::Detail);
 
     // 滚轮滚动列表移动选中项
     app.handle_mouse(
@@ -664,7 +664,7 @@ fn preview_debounce_and_epoch_stale_responses_ignored() {
         .copied()
         .unwrap_or(0)
         .wrapping_add(99);
-    app.apply_event(kgdl::tui::AppEvent::PrivilegeLoaded {
+    app.apply_event(neiro::tui::AppEvent::PrivilegeLoaded {
         key: key0.clone(),
         epoch: wrong_epoch,
         result: Err("过期响应不应生效".into()),

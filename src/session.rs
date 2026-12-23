@@ -1,6 +1,6 @@
 //! 按平台隔离的会话与设备身份持久化。
 //!
-//! - 文件格式为 JSON（`~/.kgdl/session.json`，可用 `--session-file` / `KGDL_SESSION_FILE` 覆盖）；
+//! - 文件格式为 JSON（`~/.neiro/session.json`，可用 `--session-file` / `NEIRO_SESSION_FILE` 覆盖）；
 //! - `platforms.standard` 与 `platforms.lite` 完全独立，设备 `guid/mid/dev/dfid` 与 token 互不覆盖；
 //! - 写入采用同目录临时文件 + 原子 rename，权限强制 `0600`（目录 `0700`）；
 //! - 更新前在锁内重读磁盘以合并其它进程对另一平台会话的写入，避免互相覆盖；

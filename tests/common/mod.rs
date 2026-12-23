@@ -4,11 +4,11 @@
 
 #![allow(dead_code)]
 
-use kgdl::api::KugouClient;
-use kgdl::config::{AppConfig, OutputFormat};
-use kgdl::model::Song;
-use kgdl::platform::Platform;
-use kgdl::session::SessionStore;
+use neiro::api::KugouClient;
+use neiro::config::{AppConfig, OutputFormat};
+use neiro::model::Song;
+use neiro::platform::Platform;
+use neiro::session::SessionStore;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -650,7 +650,7 @@ pub fn assert_no_temp_files(dir: &Path) {
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with(".kgdl-"))
+        .filter(|name| name.starts_with(".neiro-"))
         .collect();
     assert!(leftovers.is_empty(), "发现未清理的临时文件：{leftovers:?}");
 }

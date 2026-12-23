@@ -1,21 +1,23 @@
 [package]
-name = "kgdl"
+name = "neiro"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 authors = ["kgdl contributors"]
-description = "原生 Rust 实现的酷狗音乐/酷狗概念版命令行与 TUI 音质下载导出工具（扫码登录、歌词/封面/标签、MP3/FLAC 导出）"
+description = "neiro（音色）—— 纯 Rust 酷狗音乐/酷狗概念版 CLI + TUI 音质工作站（扫码登录、歌词/封面/标签、MP3/FLAC 导出）"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/yumiru11/neiro"
+homepage = "https://github.com/yumiru11/neiro"
 keywords = ["kugou", "music", "cli", "tui", "flac"]
 categories = ["command-line-utilities", "multimedia"]
 
 [lib]
-name = "kgdl"
+name = "neiro"
 path = "src/lib.rs"
 
 [[bin]]
-name = "kgdl"
+name = "neiro"
 path = "src/main.rs"
 
 [dependencies]

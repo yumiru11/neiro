@@ -1,6 +1,6 @@
 # 酷狗音质下载与终端工作站：调研、协议分析与测试报告
 
-本文记录 `kgdl` 的设计依据、参考开源仓库结论、接口与签名机制、音质/歌词/封面处理策略、合规边界以及实际执行的测试证据。
+本文记录 `neiro` 的设计依据、参考开源仓库结论、接口与签名机制、音质/歌词/封面处理策略、合规边界以及实际执行的测试证据。
 
 ## 1. 参考开源仓库调研结论
 
@@ -33,7 +33,7 @@
 | 二维码 `qrcode_txt` | 内嵌目标平台 `appid=1005` 等参数 | 内嵌目标平台 `appid=3116` 等参数 |
 
 - 二维码地址形如 `https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=...`，服务端按 `qrcode_txt` 中的业务 `appid` 下发对应平台的 token。
-- 会话文件默认 `~/.kgdl/session.json`（或 `KGDL_SESSION_FILE` / `--session-file`），写入时 Unix 权限 `0600`、父目录 `0700`。设备指纹 `dfid`/`guid` 跨平台共享以便设备识别，`logout` 只删当前平台 token/userid。
+- 会话文件默认 `~/.neiro/session.json`（或 `NEIRO_SESSION_FILE` / `--session-file`），写入时 Unix 权限 `0600`、父目录 `0700`。设备指纹 `dfid`/`guid` 跨平台共享以便设备识别，`logout` 只删当前平台 token/userid。
 
 ### 2.2 七个可覆盖的上游服务
 
@@ -75,7 +75,7 @@
 - 下载阶段（`download_urls_to_file`）：
   - 依次尝试主 URL 与 `backupUrl`/`urls` 备用地址；
   - 连接/响应头超时 ≥15s，body 空闲超时受 `body_idle_timeout_secs` 控制；支持 `tokio_util::sync::CancellationToken` 立即取消（取消直接透传 `Error::Cancelled`）；
-  - 收到首个 ≥12 字节 chunk 先做 magic 嗅探，非音频（如 HTML 风控页）立即中止并删除 `.kgdl-` 临时文件。
+  - 收到首个 ≥12 字节 chunk 先做 magic 嗅探，非音频（如 HTML 风控页）立即中止并删除 `.neiro-` 临时文件。
 - 导出计划（`build_export_plan`）按顺序拦截：
   1. 请求无损音质但实测源编码有损 → `Error::QualityDowngrade`；
   2. 目标格式 `flac` 但源有损 → `Error::FakeLossless`（**绝不用 MP3/AAC 封装/转码出假 `.flac`**）；
@@ -83,7 +83,7 @@
   4. 预期时长 ≥90s 且实测时长 < 预期 80% → `Error::Verification("疑似试听片段")`（拦截无 `hash_offset` 的漏网试听）。
 - 落盘与标签：
   - 源 MP3 → 目标 MP3：直接写入标签（lofty ID3v2），MPEG 音频帧与源**逐字节一致**（零二次有损压缩）；
-  - 源 FLAC → 目标 FLAC：直出 + Vorbis Comment 标签；FLAC → MP3：调用 `ffmpeg` 转码到 `.kgdl-ff-<pid>-<rand>.mp3`，成功后原子 `rename`；
+  - 源 FLAC → 目标 FLAC：直出 + Vorbis Comment 标签；FLAC → MP3：调用 `ffmpeg` 转码到 `.neiro-ff-<pid>-<rand>.mp3`，成功后原子 `rename`；
   - 多声道（如 5.1 FLAC）默认 `Source` 保留原声道；`--channels 2` 时强制转码下混为立体声；
   - 转码/直出完成后用 `ffprobe` 再次复核编码：目标 `.flac` 若编码非 `flac` 立即删除错误文件并报 `FakeLossless`；`AUDIO_QUALITY` 标签按最终 probe 结果如实写入（如 `MP3 有损 / 320kbps / 44100Hz / 2ch` 或 `FLAC 无损`）。
 
@@ -140,9 +140,9 @@
 | --- | --- | --- | --- | --- |
 | 单元测试 | `src/**` | 35 | 签名、平台隔离会话、歌词匹配/校验、音质解析、导出计划拦截、封面模板、TUI 状态机与窄屏区域计算 | 35 passed |
 | 导出流水线集成 | `tests/export_pipeline.rs` | 12 | 真实 ffmpeg 生成 128k/320k MP3、FLAC、OGG、5.1 FLAC、PNG/JPG/WebP 样本 + 本地 mock server | 12 passed |
-| CLI 子进程 E2E | `tests/cli_e2e.rs` | 5 | 启动真实 `kgdl` 二进制跑 `search/download/privilege/login/logout/status/init-config` | 5 passed |
+| CLI 子进程 E2E | `tests/cli_e2e.rs` | 5 | 启动真实 `neiro` 二进制跑 `search/download/privilege/login/logout/status/init-config` | 5 passed |
 | TUI 快照与状态 | `tests/tui_render.rs` + `tests/snapshots/`（11 张） | 7 | `TestBackend` 宽/中/窄/极小尺寸与 7 类弹窗快照；Off 模式全弹窗无私用区；Esc 优先级；草稿提交/放弃；粘贴目录；鼠标命中；防抖与过期 epoch | 7 passed |
-| **真实 PTY 测试** | `tests/tui_pty.rs` | 2 | `portable-pty` 打开伪终端运行编译后的 `kgdl` 二进制，`vt100` 重建 2D 屏幕 | 2 passed（约 2.1s） |
+| **真实 PTY 测试** | `tests/tui_pty.rs` | 2 | `portable-pty` 打开伪终端运行编译后的 `neiro` 二进制，`vt100` 重建 2D 屏幕 | 2 passed（约 2.1s） |
 
 重点验证证据：
 
@@ -152,7 +152,7 @@
    - 启动二进制（120×34）→ `/` 输入态 → 发送括号粘贴中文「周杰伦」→ 发送 UTF-8 ` 晴天` → `Enter`；
    - 断言 mock 收到 `keyword == "周杰伦 晴天"` 且带 `signature`；屏幕出现结果与 250ms 防抖后的歌词「故事的小黄花」；
    - `t` 两次切到音质权益表与封面 `▀` 预览 → `Enter` 开导出弹窗 → `Esc` 只关弹窗且进程仍存活；
-   - `d` 入队 → `2` 切队列 → 等待「导出完成 / 原编码直出」→ 磁盘上恰好 1 个 MP3（lofty 验证标题/歌手/内嵌歌词/封面图片，`ffprobe` 验证 `KUGOU_HASH`/`AUDIO_QUALITY`）与 1 个同名 `.lrc`，无 `.kgdl-*` 临时残留；所有 `/v5/url` 请求 `IsFreePart=0` 且带 `signature`；
+   - `d` 入队 → `2` 切队列 → 等待「导出完成 / 原编码直出」→ 磁盘上恰好 1 个 MP3（lofty 验证标题/歌手/内嵌歌词/封面图片，`ffprobe` 验证 `KUGOU_HASH`/`AUDIO_QUALITY`）与 1 个同名 `.lrc`，无 `.neiro-*` 临时残留；所有 `/v5/url` 请求 `IsFreePart=0` 且带 `signature`；
    - `m` 开关鼠标捕获 → `resize(20, 60)` 触发 `SIGWINCH` 窄屏不崩溃 → 恢复尺寸按 `?` 开关帮助 → `q` 退出，退出码 0；
    - 校验原始 PTY 字节流最后一次转义为恢复序列（`?1049l`、`?2004l`、`?25h` 均在对应开启之后），并用 `stty -a` 验证 `icanon`、`echo`、`isig`、`icrnl`、`opost` 均已恢复开启。
 4. **真实 PTY 场景 2（Nerd Off + 扫码弹窗 + 外部 SIGTERM）**：

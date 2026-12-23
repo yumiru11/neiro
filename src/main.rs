@@ -1,5 +1,5 @@
 use clap::Parser;
-use kgdl::cli::{Cli, run_cli};
+use neiro::cli::{Cli, run_cli};
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
@@ -9,9 +9,9 @@ async fn main() -> std::process::ExitCode {
         Err(e) => {
             eprintln!("错误：{e}");
             let code = match &e {
-                kgdl::Error::Cancelled => 130,
-                kgdl::Error::AuthRequired(_) | kgdl::Error::AuthExpired(_) => 2,
-                kgdl::Error::SsaRequired(_) => 4,
+                neiro::Error::Cancelled => 130,
+                neiro::Error::AuthRequired(_) | neiro::Error::AuthExpired(_) => 2,
+                neiro::Error::SsaRequired(_) => 4,
                 _ => 1,
             };
             std::process::ExitCode::from(code)

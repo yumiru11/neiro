@@ -19,22 +19,22 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "kgdl",
+    name = "neiro",
     version,
     about = "酷狗音乐 / 酷狗概念版 CLI + TUI 音质下载导出工具（扫码登录、歌词/封面/标签、MP3/FLAC 导出）",
-    long_about = "kgdl 是一个纯 Rust 实现的酷狗协议客户端与终端工作站。\n\n\
+    long_about = "neiro 是一个纯 Rust 实现的酷狗协议客户端与终端工作站。\n\n\
         功能：可选扫码登录（标准版/概念版会话隔离）、关键词搜索、音质与权益预检、\n\
         选择音质下载并导出 MP3 / FLAC / 源格式、内嵌歌词/封面/曲目信息并双写同名 .lrc。\n\n\
         合规边界：仅下载当前账号本身有权限的完整曲目；不破解 DRM、不绕过 VIP、\n\
         不拼接试听片段、不把有损音频转成假 FLAC、不伪造滑块/风控指纹。\n\n\
-        无子命令且在交互式终端中运行时，默认进入 TUI（也可显式执行 `kgdl tui`）。",
+        无子命令且在交互式终端中运行时，默认进入 TUI（也可显式执行 `neiro tui`）。",
     after_help = "示例：\n  \
-        kgdl --platform lite tui\n  \
-        kgdl --platform lite login\n  \
-        kgdl --platform lite search 周杰伦 晴天 -n 5\n  \
-        kgdl --platform lite download 周杰伦 晴天 --index 1 --quality 320 --format mp3\n  \
-        kgdl --platform lite download 周杰伦 晴天 --quality flac --format flac --fallback\n  \
-        kgdl --platform lite privilege 周杰伦 晴天"
+        neiro --platform lite tui\n  \
+        neiro --platform lite login\n  \
+        neiro --platform lite search 周杰伦 晴天 -n 5\n  \
+        neiro --platform lite download 周杰伦 晴天 --index 1 --quality 320 --format mp3\n  \
+        neiro --platform lite download 周杰伦 晴天 --quality flac --format flac --fallback\n  \
+        neiro --platform lite privilege 周杰伦 晴天"
 )]
 pub struct Cli {
     #[command(flatten)]
@@ -50,11 +50,11 @@ pub struct GlobalArgs {
     #[arg(long, value_enum, global = true)]
     pub platform: Option<Platform>,
 
-    /// 配置文件路径（TOML，默认 ~/.config/kgdl/config.toml）
+    /// 配置文件路径（TOML，默认 ~/.config/neiro/config.toml）
     #[arg(long, global = true)]
     pub config: Option<PathBuf>,
 
-    /// 会话文件路径（默认 ~/.kgdl/session.json 或环境变量 KGDL_SESSION_FILE）
+    /// 会话文件路径（默认 ~/.neiro/session.json 或环境变量 NEIRO_SESSION_FILE）
     #[arg(long, global = true)]
     pub session_file: Option<PathBuf>,
 
@@ -296,7 +296,7 @@ pub enum Command {
 
     /// 生成示例配置文件到指定路径（或默认配置路径）
     InitConfig {
-        /// 写入路径（默认 ~/.config/kgdl/config.toml）
+        /// 写入路径（默认 ~/.config/neiro/config.toml）
         #[arg(long)]
         path: Option<PathBuf>,
         /// 覆盖已存在的配置文件
@@ -360,7 +360,7 @@ pub async fn run_cli(cli: Cli) -> Result<i32> {
                 Ok(0)
             } else {
                 println!(
-                    "当前非交互式终端，未启动 TUI。可用子命令：\n  kgdl tui              在终端中启动 TUI\n  kgdl search <关键词>   搜索\n  kgdl login            扫码登录\n  kgdl download <关键词> 下载导出\n使用 kgdl --help 查看完整说明。"
+                    "当前非交互式终端，未启动 TUI。可用子命令：\n  neiro tui              在终端中启动 TUI\n  neiro search <关键词>   搜索\n  neiro login            扫码登录\n  neiro download <关键词> 下载导出\n使用 neiro --help 查看完整说明。"
                 );
                 Ok(0)
             }

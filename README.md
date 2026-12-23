@@ -1,6 +1,6 @@
-# kgdl — 酷狗音乐 / 酷狗概念版终端音质下载工作站（Rust CLI / TUI）
+# neiro — 酷狗音乐 / 酷狗概念版终端音质下载工作站（Rust CLI / TUI）
 
-`kgdl` 是一个纯 Rust 编写的命令行与全屏终端（TUI）工具，支持**酷狗音乐标准版（standard）**与**酷狗概念版（lite）**双平台身份：可选扫码登录、关键词搜索、音质与权益预检、按音质下载并导出 `.mp3` / `.flac` / 源格式文件，自动内嵌**歌词、封面、曲目信息**，并可用 `▀` 半块字符在终端预览歌词和封面。
+`neiro` 是一个纯 Rust 编写的命令行与全屏终端（TUI）工具，支持**酷狗音乐标准版（standard）**与**酷狗概念版（lite）**双平台身份：可选扫码登录、关键词搜索、音质与权益预检、按音质下载并导出 `.mp3` / `.flac` / 源格式文件，自动内嵌**歌词、封面、曲目信息**，并可用 `▀` 半块字符在终端预览歌词和封面。
 
 > **合规与许可声明**
 > - 本工具仅获取当前账号本身有权播放的**完整曲目**；不破解 `.kgm/.kgma` DRM、不绕过 VIP/付费墙、不拼接试听片段、不自动签到领 VIP、不伪造滑块/风控指纹。
@@ -50,37 +50,37 @@ brew install ffmpeg
 
 ```bash
 cargo build --release
-# 二进制位于 target/release/kgdl
+# 二进制位于 target/release/neiro
 ```
 
 ---
 
 ## 2. 快速上手（CLI）
 
-所有命令默认从 `~/.config/kgdl/config.toml` 读取配置（不存在则用内置默认值）。在交互式终端中**不带子命令**直接运行 `kgdl` 会默认进入 TUI；在非 TTY（管道/重定向）中不带子命令会提示用法并退出（不会挂起）。
+所有命令默认从 `~/.config/neiro/config.toml` 读取配置（不存在则用内置默认值）。在交互式终端中**不带子命令**直接运行 `neiro` 会默认进入 TUI；在非 TTY（管道/重定向）中不带子命令会提示用法并退出（不会挂起）。
 
 ### 平台选择（全局参数，放在子命令前后均可）
 
 ```bash
-kgdl --platform lite ...        # 酷狗概念版
-kgdl --platform standard ...    # 酷狗音乐标准版（不加 --platform 时的默认身份见配置文件，内置默认 standard）
+neiro --platform lite ...        # 酷狗概念版
+neiro --platform standard ...    # 酷狗音乐标准版（不加 --platform 时的默认身份见配置文件，内置默认 standard）
 ```
 
 ### 扫码登录（可选；不登录也可尝试搜索与下载免费完整曲）
 
 ```bash
 # 终端内显示二维码，用「酷狗概念版」App 扫码
-kgdl --platform lite login
+neiro --platform lite login
 
 # 标准版：用「酷狗音乐」App 扫码；--qr-png 可同时保存二维码图片
-kgdl --platform standard login --qr-png kgdl-qr.png
+neiro --platform standard login --qr-png neiro-qr.png
 
 # 查看登录状态与会员类型 / 只查本地会话不联网
-kgdl --platform lite status
-kgdl --platform lite status --offline --json
+neiro --platform lite status
+neiro --platform lite status --offline --json
 
 # 退出当前平台登录（不影响另一个平台）
-kgdl --platform lite logout
+neiro --platform lite logout
 ```
 
 > **注意**：请用对应平台的官方 App 扫码！概念版 token 在标准版接口中无效，反之亦然。
@@ -88,34 +88,34 @@ kgdl --platform lite logout
 ### 搜索与权益预检
 
 ```bash
-kgdl --platform lite search 周杰伦 晴天 -n 5
-kgdl --platform lite search 周杰伦 --kmr --json
+neiro --platform lite search 周杰伦 晴天 -n 5
+neiro --platform lite search 周杰伦 --kmr --json
 
 # 按关键词查看第一条结果的各音质预检；或按 hash 查看
-kgdl --platform lite privilege 周杰伦 晴天
-kgdl --platform lite privilege --hash 0123456789abcdef0123456789abcdef --json
+neiro --platform lite privilege 周杰伦 晴天
+neiro --platform lite privilege --hash 0123456789abcdef0123456789abcdef --json
 ```
 
 ### 下载与导出
 
 ```bash
 # 下载关键词搜索结果第 1 条，导出 MP3（源为 MP3 时零二次转码）并内嵌歌词/封面、写同名 .lrc
-kgdl --platform lite download 周杰伦 晴天 --index 1 -q 320 -f mp3 -o ~/Music/kgdl
+neiro --platform lite download 周杰伦 晴天 --index 1 -q 320 -f mp3 -o ~/Music/neiro
 
 # 指定无损 FLAC（源必须是无损；--index 支持 1,3 或 2-5 区间，或用 --all 下载整页）
-kgdl --platform lite download 周杰伦 晴天 --index 1 -q flac -f flac -o ~/Music/lossless
+neiro --platform lite download 周杰伦 晴天 --index 1 -q flac -f flac -o ~/Music/lossless
 
 # 显式允许回退低音质（默认 false：指定 flac 拿不到时宁可报错也不静默下到 128k）
-kgdl --platform lite download 周杰伦 晴天 -q flac -f flac --fallback
+neiro --platform lite download 周杰伦 晴天 -q flac -f flac --fallback
 
 # 直接按 hash 下载多首（逗号分隔或多次 --hash），不触发搜索
-kgdl --platform lite download --hash HASH1,HASH2 -q best -f source
+neiro --platform lite download --hash HASH1,HASH2 -q best -f source
 
 # 多声道/全景声资源下混为立体声 MP3（320k），开启覆盖写（失败不会损坏旧文件）
-kgdl --platform lite download --hash HASH --quality viper_atmos --format mp3 --bitrate 320k --channels 2 --overwrite
+neiro --platform lite download --hash HASH --quality viper_atmos --format mp3 --bitrate 320k --channels 2 --overwrite
 
 # 只预检和解析直链（不下载音频字节；输出隐藏签名 query，只显示主机/路径与预计编码）
-kgdl --platform lite download 周杰伦 晴天 -q 320 --dry-run
+neiro --platform lite download 周杰伦 晴天 -q 320 --dry-run
 ```
 
 **`download` 主要参数**（TUI 子命令同样支持以 `-` 开头的这些下载默认值标志）：
@@ -126,7 +126,7 @@ kgdl --platform lite download 周杰伦 晴天 -q 320 --dry-run
 | `-f, --format <F>` | `mp3` / `flac` / `source` |
 | `--bitrate <B>` | 转码 MP3 码率：`128k` / `192k` / `256k` / `320k`（默认 `320k`） |
 | `--channels <C>` | `source`（保留源声道）或 `2`（多声道下混立体声） |
-| `-o, --output-dir <DIR>` | 输出目录（默认取系统音乐目录下 `kgdl/` 或当前目录 `kgdl/`） |
+| `-o, --output-dir <DIR>` | 输出目录（默认取系统音乐目录下 `neiro/` 或当前目录 `neiro/`） |
 | `--template <T>` | 文件名模板（占位符 `{artist}` `{album}` `{title}` `{track}` `{quality}` `{hash}`，可用 `/` 分层目录），默认 `{artist} - {title} [{quality}]` |
 | `--no-lyrics` / `--no-lrc` / `--no-cover` | 分别关闭内嵌歌词 / 同名 `.lrc`（默认开启）/ 内嵌封面；`--save-cover` 另存封面图，`--krc` 额外写 `.krc` |
 | `--fallback` | 指定音质不可用时允许按链回退（默认关闭） |
@@ -136,18 +136,18 @@ kgdl --platform lite download 周杰伦 晴天 -q 320 --dry-run
 | `--prefer-auth-chain` | 优先使用登录后的 Auth 播放链（`/tracker/v5/url`，常为 OGG）而非 `/v5/url` 直连（需登录态） |
 | `--dry-run` | 只解析与预检，不下载媒体 |
 
-> 完整参数说明可随时运行 `kgdl download --help` 查看（clap 自动生成的帮助与实际二进制严格一致）。
+> 完整参数说明可随时运行 `neiro download --help` 查看（clap 自动生成的帮助与实际二进制严格一致）。
 
 ### 配置文件与环境变量
 
 ```bash
 # 生成示例配置（已存在时不加 --force 会拒绝覆盖）
-kgdl init-config
-kgdl init-config --path ./my-config.toml
+neiro init-config
+neiro init-config --path ./my-config.toml
 ```
 
-- 默认配置路径：`~/.config/kgdl/config.toml`（`--config` 可指定其它路径）。
-- 会话文件路径：`~/.kgdl/session.json`，可用环境变量 `KGDL_SESSION_FILE` 或全局参数 `--session-file` 覆盖。权限固定为 `0600`（父目录 `0700`）。
+- 默认配置路径：`~/.config/neiro/config.toml`（`--config` 可指定其它路径）。
+- 会话文件路径：`~/.neiro/session.json`，可用环境变量 `NEIRO_SESSION_FILE` 或全局参数 `--session-file` 覆盖。权限固定为 `0600`（父目录 `0700`）。
 - 代理：全局参数 `--proxy http://127.0.0.1:7890`（支持 HTTP / SOCKS5，由 reqwest 处理）。
 - 服务地址覆盖：`--endpoint gateway=https://your-mirror.example`（可多次；`SERVICE` 取值：`gateway`、`login`、`qr_login`、`user_service`、`lyrics`、`vip`、`cover`）。
 
@@ -158,18 +158,18 @@ kgdl init-config --path ./my-config.toml
 ### 启动
 
 ```bash
-kgdl --platform lite tui
+neiro --platform lite tui
 # 或启动时直接搜索并指定初始导出参数
-kgdl --platform lite tui -q flac -f flac -o ~/Music/kgdl 周杰伦
+neiro --platform lite tui -q flac -f flac -o ~/Music/neiro 周杰伦
 # 无 Nerd Font 环境
-kgdl --platform lite tui --nerd-font off
+neiro --platform lite tui --nerd-font off
 ```
 
 ### 界面结构
 
 ```
 ╭ 音质工作站 ───────────────────────────────────────────────────────╮
-│ kgdl 酷狗音质下载终端 · Lite 概念版 · 未登录 · 鼠标:关 · NF         │
+│ neiro 酷狗音质下载终端 · Lite 概念版 · 未登录 · 鼠标:关 · NF         │
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ 搜索 / 队列列表 ───────────╮╭ 歌词 | 音质权益 | 封面 | 曲目信息 ────╮
 │ 高亮选中行 / 多选标记      ││ 自动防抖预览选中曲目歌词/权益/封面   │
@@ -229,7 +229,7 @@ kgdl --platform lite tui --nerd-font off
    - 预检 `privilege != 0` 只代表上游标注了会员/付费权益，**不代表一定不能下载**；反过来预检通过也不保证服务端最终放行（以下载后实际编码/时长校验为准）。
    - 遇到 `ssa-code` 响应头或 `error_code=20028` 时，程序报 `SsaRequired` 并建议**前往官方 App 完成安全验证**，绝不伪造滑块或设备行为指纹。
    - **VIP / 超会音质（如 Hi-Res `high`、DSD `super`、`viper_*`）能否拿到，取决于你账号自身的会员权益与平台服务端判定**，工具不做任何越权解锁。
-5. **原子写入保护原文件**：开启 `--overwrite` 时，转码先写入 `.kgdl-ff-*` 隐藏临时文件，全部成功且编码复核通过才原子替换目标文件；转码中途失败或按 `x` 取消只清理临时文件，原有同名好文件保持不变。
+5. **原子写入保护原文件**：开启 `--overwrite` 时，转码先写入 `.neiro-ff-*` 隐藏临时文件，全部成功且编码复核通过才原子替换目标文件；转码中途失败或按 `x` 取消只清理临时文件，原有同名好文件保持不变。
 
 ---
 
@@ -257,7 +257,7 @@ cargo fmt --all -- --check
   - 真实官方 App 扫码后获取线上 token、查询线上联合会员权益；
   - 真实 VIP/超会账号下 `Auth` 播放授权链（`/tracker/v5/url`）与各档 VIP 音质（`flac`/`high`/`super`/`viper_*`）的实际取链成功率；
   - 线上真实 KRC 歌词样本与 CDN 防盗链封面的兼容性。
-- 建议首次在联网机器使用时，先执行 `kgdl --platform lite login` 登录你自己的账号，再用 `search` 与 `download --dry-run` 做只读验证，确认无误后再正式下载。
+- 建议首次在联网机器使用时，先执行 `neiro --platform lite login` 登录你自己的账号，再用 `search` 与 `download --dry-run` 做只读验证，确认无误后再正式下载。
 
 详细协议分析与测试记录见 [`docs/RESEARCH.md`](docs/RESEARCH.md)；第三方项目参考边界见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 
