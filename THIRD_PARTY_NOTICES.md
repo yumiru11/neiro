@@ -1,6 +1,6 @@
 # 第三方声明与开源许可（THIRD_PARTY_NOTICES）
 
-`neiro` 本体以 **MIT OR Apache-2.0** 双许可证开源（见 `LICENSE-MIT`、`LICENSE-APACHE`）。
+`neiro` 本体以 **MITNC-1.0（MIT + NO CLAUDE License）** 许可证授权（见 `LICENSE`，SPDX 标识 `LicenseRef-MITNC-1.0`）。该许可证属于 source-available，不是 OSI 认可的开源许可证；它向除 Anthropic 及其关联方/产品外的所有人授予 MIT 式权利（含商业使用）。
 
 ## 1. 参考的开源项目与代码来源边界
 
@@ -22,7 +22,7 @@
 
 ### Copyleft 许可项目（**仅参考流程、交互与公开接口行为，未复制代码**）
 
-以下项目采用 GPL/AGPL 许可证，与 MIT/Apache-2.0 不兼容。**本项目没有复制、翻译或改写其受版权保护的源代码、界面资源或文案**，只参考了用户操作流、已知的接口行为与 UI/UX 组织方式：
+以下项目采用 GPL/AGPL 许可证，与包含特定主体限制在内的多种许可不兼容。**本项目没有复制、翻译或改写其受版权保护的源代码、界面资源或文案**，只参考了用户操作流、已知的接口行为与 UI/UX 组织方式：
 
 - **[hoowhoami/EchoMusic](https://github.com/hoowhoami/EchoMusic)** — GPL-3.0（调研 commit `23b85d3`）
   - 参考：第三方酷狗客户端的登录态与音质选择交互流程、概念版与标准版差异的已知边界。
@@ -43,7 +43,7 @@
 
 | 许可证（SPDX 表达式） | 代表 crate | 说明 |
 | --- | --- | --- |
-| `MIT OR Apache-2.0`（含 `MIT/Apache-2.0`、`Apache-2.0/MIT`、`Apache-2.0 OR MIT`） | tokio, reqwest, serde, serde_json, clap, ratatui, lofty, thiserror, base64, uuid 等（约 220+ 个包） | 宽松许可证，与 MIT/Apache-2.0 双许可完全兼容 |
+| `MIT OR Apache-2.0`（含 `MIT/Apache-2.0`、`Apache-2.0/MIT`、`Apache-2.0 OR MIT`） | tokio, reqwest, serde, serde_json, clap, ratatui, lofty, thiserror, base64, uuid 等（约 220+ 个包） | 宽松许可证，与 可与 `LicenseRef-MITNC-1.0` 项目共同分发/组合使用（各依赖保留原许可证） |
 | `MIT` | crossterm, ratatui-widgets, portable-pty（dev）, bytes, hyper, mio 等 | 宽松许可证 |
 | `Apache-2.0`（含 `AND ISC`、`WITH LLVM-exception` 组合） | insta（dev）, ring, sync_wrapper 等 | 宽松许可证（`ring` 为 Apache-2.0 AND ISC） |
 | `Zlib` / `MIT OR Zlib` / `0BSD OR MIT OR Apache-2.0` | foldhash, zlib-rs, miniz_oxide, bytemuck, adler2 等 | 宽松许可证 |

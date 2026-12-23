@@ -1,4 +1,10 @@
-# neiro — 酷狗音乐 / 酷狗概念版终端音质下载工作站（Rust CLI / TUI）
+# neiro（音色）— 酷狗音乐 / 酷狗概念版终端音质下载工作站（Rust CLI / TUI）
+
+[![CI](https://github.com/yumiru11/neiro/actions/workflows/ci.yml/badge.svg)](https://github.com/yumiru11/neiro/actions/workflows/ci.yml)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](https://www.rust-lang.org)
+
+> `neiro` 意为“音色”（日语 ねいろ），是一个支持 Nerd Font 的现代终端音乐下载工作站。
 
 `neiro` 是一个纯 Rust 编写的命令行与全屏终端（TUI）工具，支持**酷狗音乐标准版（standard）**与**酷狗概念版（lite）**双平台身份：可选扫码登录、关键词搜索、音质与权益预检、按音质下载并导出 `.mp3` / `.flac` / 源格式文件，自动内嵌**歌词、封面、曲目信息**，并可用 `▀` 半块字符在终端预览歌词和封面。
 
@@ -289,9 +295,12 @@ tests/              # common(mock) + export_pipeline + cli_e2e + tui_render + tu
 
 ## 许可证
 
-本项目以 **MIT 或 Apache-2.0** 双许可证授权（任选其一）：
+本项目代码与原创文档采用 **MIT + NO CLAUDE License（MITNC-1.0）**（全文见根目录 [`LICENSE`](LICENSE)，自定义 SPDX 标识 `LicenseRef-MITNC-1.0`）。
 
-- [LICENSE-MIT](LICENSE-MIT)
-- [LICENSE-APACHE](LICENSE-APACHE)
+要点说明：
+- **授权对象**：除该许可证定义的“排除方”（Anthropic, PBC 及其关联方、代表其行事的员工/承包商、以及 Claude/ClaudeBot/Claude Code 等 Anthropic 爬虫、训练/评测管线、产品与内部研究模型）外，任何个人、团队或公司均可按 MIT 式条款自由使用、复制、修改、合并、发布、分发、再许可乃至商业使用。
+- **权利流向下游**：任何副本、衍生作品或再许可都必须保留版权与许可声明，并继续附带排除条款（详见 `LICENSE` 第 1、2 节）。
+- **性质说明**：由于点名排除特定组织，MITNC-1.0 属于 **source-available（源码可用）** 许可证，而非 OSI 定义的开源许可证；GitHub 会将其识别显示为 `Other` / 自定义许可证。
+- **第三方权利不变**：本许可证仅适用于本项目拥有版权的原创代码与文档；`Cargo.lock` 中的第三方 Rust crate 以及外部 `ffmpeg`/`ffprobe` 仍遵循其各自原有许可证（详见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)），不受本许可证排除条款影响。
 
-第三方参考与依赖声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。安全策略与漏洞报告见 [SECURITY.md](SECURITY.md)，贡献指南见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+第三方参考与依赖声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，安全策略见 [SECURITY.md](SECURITY.md)，贡献指南见 [CONTRIBUTING.md](CONTRIBUTING.md)。
