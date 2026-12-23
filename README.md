@@ -6,6 +6,10 @@
 
 > `neiro` 意为“音色”（日语 ねいろ），是一个支持 Nerd Font 的现代终端音乐下载工作站。
 
+> 声明：这是本人自用的Vibe Coding产物，请您注意甄别代码质量可靠程度，您也完全可以使用更成熟可靠的开源项目而不是使用这个一小时速成的装的有模有样的史山项目-_-（）
+> 
+> 真的有人会看到这个项目么？
+
 `neiro` 是一个纯 Rust 编写的命令行与全屏终端（TUI）工具，支持**酷狗音乐标准版（standard）**与**酷狗概念版（lite）**双平台身份：可选扫码登录、关键词搜索、音质与权益预检、按音质下载并导出 `.mp3` / `.flac` / 源格式文件，自动内嵌**歌词、封面、曲目信息**，并可用 `▀` 半块字符在终端预览歌词和封面。
 
 > **合规与许可声明**
@@ -297,6 +301,10 @@ tests/              # common(mock) + export_pipeline + cli_e2e + tui_render + tu
 
 本项目代码与原创文档采用 **MIT + NO CLAUDE License（MITNC-1.0）**（全文见根目录 [`LICENSE`](LICENSE)，自定义 SPDX 标识 `LicenseRef-MITNC-1.0`）。
 
+>关于协议：选用MITNC主要只是凑热闹•ᴗ•
+>不过
+>哎我去这个Anthropic怎么这么＼啊
+
 要点说明：
 - **授权对象**：除该许可证定义的“排除方”（Anthropic, PBC 及其关联方、代表其行事的员工/承包商、以及 Claude/ClaudeBot/Claude Code 等 Anthropic 爬虫、训练/评测管线、产品与内部研究模型）外，任何个人、团队或公司均可按 MIT 式条款自由使用、复制、修改、合并、发布、分发、再许可乃至商业使用。
 - **权利流向下游**：任何副本、衍生作品或再许可都必须保留版权与许可声明，并继续附带排除条款（详见 `LICENSE` 第 1、2 节）。
@@ -304,3 +312,5 @@ tests/              # common(mock) + export_pipeline + cli_e2e + tui_render + tu
 - **第三方权利不变**：本许可证仅适用于本项目拥有版权的原创代码与文档；`Cargo.lock` 中的第三方 Rust crate 以及外部 `ffmpeg`/`ffprobe` 仍遵循其各自原有许可证（详见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)），不受本许可证排除条款影响。
 
 第三方参考与依赖声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，安全策略见 [SECURITY.md](SECURITY.md)，贡献指南见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+Just For Fun！感谢看到这里喵！
