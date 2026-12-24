@@ -1,0 +1,76 @@
+# neiro Linux 软件包配置（nFPM）：.deb / .rpm / .pkg.tar.zst
+# 由 .github/workflows/release.yml 在原生 x86_64 / aarch64 runner 上调用。
+# 所需环境变量：
+#   VERSION    - 不带 v 前缀的版本号（如 0.1.0）
+#   NFPM_ARCH  - Go 架构名（amd64 / arm64）
+# 打包前需将目标二进制暂存到 dist/stage/neiro。
+
+name: neiro
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${VERSION}
+version_schema: semver
+release: 1
+section: sound
+priority: optional
+maintainer: yumiru11 <138129181+yumiru11@users.noreply.github.com>
+vendor: neiro contributors
+homepage: https://github.com/yumiru11/neiro
+license: LicenseRef-MITNC-1.0
+description: 纯 Rust 酷狗音乐 / 酷狗概念版 CLI + TUI 音质下载与导出工作站
+
+contents:
+  - src: dist/stage/neiro
+    dst: /usr/bin/neiro
+    file_info:
+      mode: 0755
+  - src: README.md
+    dst: /usr/share/doc/neiro/README.md
+    file_info:
+      mode: 0644
+  - src: CHANGELOG.md
+    dst: /usr/share/doc/neiro/CHANGELOG.md
+    file_info:
+      mode: 0644
+  - src: THIRD_PARTY_NOTICES.md
+    dst: /usr/share/doc/neiro/THIRD_PARTY_NOTICES.md
+    file_info:
+      mode: 0644
+  # Debian 将许可证放在 copyright；RPM 与 Arch 放在 /usr/share/licenses。
+  - src: LICENSE
+    dst: /usr/share/doc/neiro/copyright
+    packager: deb
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/neiro/LICENSE
+    type: license
+    packager: rpm
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/neiro/LICENSE
+    packager: archlinux
+    file_info:
+      mode: 0644
+
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.39)
+      - libgcc-s1
+      - ffmpeg
+  rpm:
+    depends:
+      - glibc >= 2.39
+      - libgcc
+    recommends:
+      - ffmpeg
+  archlinux:
+    depends:
+      - glibc
+      - gcc-libs
+      - ffmpeg
+
+archlinux:
+  packager: yumiru11 <138129181+yumiru11@users.noreply.github.com>

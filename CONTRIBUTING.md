@@ -48,6 +48,15 @@ INSTA_UPDATE=always cargo test --test tui_render
 4. `--nerd-font off` 下任何界面、弹窗、错误提示均不得出现 Unicode 私用区（U+E000–U+F8FF 等）字符。
 5. 公开 API、模块与错误类型请补充中文 doc comment；错误信息不得泄露 token 或完整签名 URL。
 
+## 发布流程
+
+发布由 Git 标签自动触发，遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/) 与 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)：
+
+1. 更新 `Cargo.toml` 的 `version` 与 `CHANGELOG.md` 中对应版本条目（日期使用 `YYYY-MM-DD`）。
+2. 提交后创建并推送标签：`git tag v0.1.0 && git push origin v0.1.0`；预发布使用 `v0.2.0-rc.1` 这类带连字符后缀的标签，会自动标记为 prerelease。
+3. `.github/workflows/release.yml` 会校验标签与 `Cargo.toml` 版本一致，在 `ubuntu-24.04` / `ubuntu-24.04-arm` 原生 runner 上构建 `x86_64` 与 `aarch64` 二进制，并使用 `nfpm` 生成 `.deb`、`.rpm`、`.pkg.tar.zst` 与 `SHA256SUMS` 后统一发布 Release。
+4. Release 资产使用不含版本号的稳定文件名（如 `neiro-x86_64-unknown-linux-gnu.deb`），方便 README 通过 `/releases/latest/download/` 引用最新版本；Release 正文由 `CHANGELOG.md` 对应章节与 GitHub 自动生成的 release notes 组成。
+
 ## Commit 与 PR 规范
 
 - Commit message 遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/)（`feat:` / `fix:` / `refactor:` / `test:` / `docs:` / `chore:` 等），一次提交聚焦一个逻辑变更，破坏性变更使用 `feat!:` 或在正文注明 `BREAKING CHANGE:`。

@@ -1,6 +1,7 @@
 # neiro（音色）— 酷狗音乐 / 酷狗概念版终端音质下载工作站（Rust CLI / TUI）
 
 [![CI](https://github.com/yumiru11/neiro/actions/workflows/ci.yml/badge.svg)](https://github.com/yumiru11/neiro/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/yumiru11/neiro?label=release)](https://github.com/yumiru11/neiro/releases/latest)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](https://www.rust-lang.org)
 
@@ -39,6 +40,59 @@
 
 ## 1. 安装与运行依赖
 
+### 从 GitHub Release 安装（推荐）
+
+推送 `v*` 标签后，GitHub Actions 会自动构建并发布到 [Releases](https://github.com/yumiru11/neiro/releases/latest)，提供 Linux `x86_64`（amd64）与 `arm64`（`aarch64`）两种架构的预编译产物：
+
+| 资产文件名 | 说明 |
+| --- | --- |
+| `neiro-<arch>-unknown-linux-gnu.tar.gz` | 便携二进制压缩包（含 `neiro`、README、LICENSE 等） |
+| `neiro-<arch>-unknown-linux-gnu.deb` | Debian / Ubuntu 安装包 |
+| `neiro-<arch>-unknown-linux-gnu.rpm` | Fedora / RHEL / openSUSE 安装包 |
+| `neiro-<arch>-unknown-linux-gnu.pkg.tar.zst` | Arch Linux 安装包 |
+| `SHA256SUMS` | 以上全部产物的 SHA-256 校验和 |
+
+其中 `<arch>` 为 `uname -m` 输出的 `x86_64` 或 `aarch64`。Release 资产名不带版本号，以下命令通过 `/releases/latest/download/` 始终获取最新稳定版：
+
+```bash
+ARCH=$(uname -m)   # x86_64 或 aarch64
+BASE=https://github.com/yumiru11/neiro/releases/latest/download
+```
+
+**便携二进制（tar.gz）**
+
+```bash
+curl -fLO "$BASE/neiro-${ARCH}-unknown-linux-gnu.tar.gz"
+curl -fLO "$BASE/SHA256SUMS"
+sha256sum --ignore-missing -c SHA256SUMS
+tar -xzf "neiro-${ARCH}-unknown-linux-gnu.tar.gz"
+sudo install -Dm755 "neiro-${ARCH}-unknown-linux-gnu/neiro" /usr/local/bin/neiro
+```
+
+**Debian / Ubuntu（.deb）**
+
+```bash
+curl -fLO "$BASE/neiro-${ARCH}-unknown-linux-gnu.deb"
+sudo apt install "./neiro-${ARCH}-unknown-linux-gnu.deb"
+```
+
+**Fedora / RHEL / openSUSE（.rpm）**
+
+```bash
+curl -fLO "$BASE/neiro-${ARCH}-unknown-linux-gnu.rpm"
+sudo dnf install "./neiro-${ARCH}-unknown-linux-gnu.rpm"
+# openSUSE 可用：sudo zypper install "./neiro-${ARCH}-unknown-linux-gnu.rpm"
+```
+
+**Arch Linux（.pkg.tar.zst）**
+
+```bash
+curl -fLO "$BASE/neiro-${ARCH}-unknown-linux-gnu.pkg.tar.zst"
+sudo pacman -U "./neiro-${ARCH}-unknown-linux-gnu.pkg.tar.zst"
+```
+
+> 系统安装包会将二进制安装到 `/usr/bin/neiro`；`.deb` 与 Arch 包依赖系统 `ffmpeg`，`.rpm` 将 `ffmpeg` 列为推荐依赖。下载任一资产后可配合 `SHA256SUMS` 运行 `sha256sum --ignore-missing -c SHA256SUMS` 校验完整性。
+
 ### 系统依赖（必需）
 
 导出、校验与测试依赖系统中的 FFmpeg 套件（程序通过命令行子进程调用 `ffmpeg` 与 `ffprobe`）：
@@ -52,7 +106,7 @@ brew install ffmpeg
 ```
 
 - **不需要**系统安装 Nerd Font 也能运行 `--nerd-font off`；若要显示 Nerd Font 图标，请在终端模拟器设置中选用任意 Nerd Font（如 `JetBrainsMono Nerd Font`、`Symbols Nerd Font` 等）。
-- 随附的预编译二进制为 Linux x86_64 动态链接版本，仅依赖 `libc` / `libm` / `libgcc_s`（TLS 由纯 Rust `rustls` 提供，不依赖系统 OpenSSL），但要求 **`GLIBC >= 2.39`**（如 Ubuntu 24.04+、Debian 13+）。**Ubuntu 22.04 等 glibc 较老的系统请使用源码包执行 `cargo build --release` 自行编译**，源码编译后可在本机任意现代 Linux 直接运行。
+- 预编译二进制（安装包内为同一可执行文件）为 Linux GNU 动态链接版本，提供 `x86_64` 与 `aarch64` 两种架构；仅依赖 `libc` / `libm` / `libgcc_s`（TLS 由纯 Rust `rustls` 提供，不依赖系统 OpenSSL），要求 **`GLIBC >= 2.39`**（如 Ubuntu 24.04+、Debian 13+）。**Ubuntu 22.04 等 glibc 较老的系统请使用源码包执行 `cargo build --release` 自行编译**，源码编译后可在本机任意现代 Linux 直接运行。
 
 ### 从源码构建
 
@@ -276,6 +330,10 @@ cargo fmt --all -- --check
 ## 项目结构
 
 ```text
+.github/
+  workflows/ci.yml       # fmt / clippy / test 与 release 构建校验
+  workflows/release.yml  # 推送 v* 标签时构建并发布 GitHub Release
+  packaging/nfpm.yaml    # .deb / .rpm / .pkg.tar.zst 打包配置
 src/
   lib.rs            # 库入口（模块导出与合规文档注释）
   main.rs           # 二进制入口（CLI 解析、子命令分发、退出码与错误展示）
