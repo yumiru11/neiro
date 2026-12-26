@@ -1,6 +1,6 @@
 # 第三方声明与开源许可（THIRD_PARTY_NOTICES）
 
-`neiro` 本体以 **MITNC-1.0（MIT + NO CLAUDE License）** 许可证授权（见 `LICENSE`，SPDX 标识 `LicenseRef-MITNC-1.0`）。该许可证属于 source-available，不是 OSI 认可的开源许可证；它向除 Anthropic 及其关联方/产品外的所有人授予 MIT 式权利（含商业使用）。
+`neiro` 本体以 **MITNC-1.1（MIT + No Capture License）** 许可证授权（见 `LICENSE`，SPDX 标识 `LicenseRef-MITNC-1.1`）。该许可证属于 source-available，不是 OSI 认可的开源许可证；它向未实施不对称研究限制或不对称 VIP 门槛的所有人授予 MIT 式权利（含商业使用）。
 
 ## 1. 参考的开源项目与代码来源边界
 
@@ -43,7 +43,7 @@
 
 | 许可证（SPDX 表达式） | 代表 crate | 说明 |
 | --- | --- | --- |
-| `MIT OR Apache-2.0`（含 `MIT/Apache-2.0`、`Apache-2.0/MIT`、`Apache-2.0 OR MIT`） | tokio, reqwest, serde, serde_json, clap, ratatui, lofty, thiserror, base64, uuid 等（约 220+ 个包） | 宽松许可证，与 可与 `LicenseRef-MITNC-1.0` 项目共同分发/组合使用（各依赖保留原许可证） |
+| `MIT OR Apache-2.0`（含 `MIT/Apache-2.0`、`Apache-2.0/MIT`、`Apache-2.0 OR MIT`） | tokio, reqwest, serde, serde_json, clap, ratatui, lofty, thiserror, base64, uuid 等（约 220+ 个包） | 宽松许可证，与 可与 `LicenseRef-MITNC-1.1` 项目共同分发/组合使用（各依赖保留原许可证） |
 | `MIT` | crossterm, ratatui-widgets, portable-pty（dev）, bytes, hyper, mio 等 | 宽松许可证 |
 | `Apache-2.0`（含 `AND ISC`、`WITH LLVM-exception` 组合） | insta（dev）, ring, sync_wrapper 等 | 宽松许可证（`ring` 为 Apache-2.0 AND ISC） |
 | `Zlib` / `MIT OR Zlib` / `0BSD OR MIT OR Apache-2.0` | foldhash, zlib-rs, miniz_oxide, bytemuck, adler2 等 | 宽松许可证 |

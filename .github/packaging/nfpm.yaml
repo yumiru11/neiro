@@ -16,7 +16,7 @@ priority: optional
 maintainer: yumiru11 <138129181+yumiru11@users.noreply.github.com>
 vendor: neiro contributors
 homepage: https://github.com/yumiru11/neiro
-license: LicenseRef-MITNC-1.0
+license: LicenseRef-MITNC-1.1
 description: 纯 Rust 酷狗音乐 / 酷狗概念版 CLI + TUI 音质下载与导出工作站
 
 contents:

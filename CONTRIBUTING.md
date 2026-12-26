@@ -60,5 +60,5 @@ INSTA_UPDATE=always cargo test --test tui_render
 ## Commit 与 PR 规范
 
 - Commit message 遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/)（`feat:` / `fix:` / `refactor:` / `test:` / `docs:` / `chore:` 等），一次提交聚焦一个逻辑变更，破坏性变更使用 `feat!:` 或在正文注明 `BREAKING CHANGE:`。
-- 贡献到本项目的代码默认按根目录 `LICENSE` 的 MITNC-1.0 授权。请勿提交你无权再许可的第三方代码。
+- 贡献到本项目的代码默认按根目录 `LICENSE` 的 MITNC-1.1 授权。请勿提交你无权再许可的第三方代码。
 - PR 描述中请说明：动机、行为变化、新增的测试覆盖，以及是否涉及上游协议或合规边界。
