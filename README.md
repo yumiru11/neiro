@@ -149,7 +149,7 @@ neiro --platform lite status --offline --json
 neiro --platform lite logout
 ```
 
-> **注意**：请用对应平台的官方 App 扫码！概念版 token 在标准版接口中无效，反之亦然。
+> 请用对应平台的官方 App 扫码。`status --offline --json` 只检查本地是否保存了会话，在线 `status` 才会查询会员状态。如果在线返回 `20017`，可以用同一平台的 `login --force` 重新扫码。反馈时请省略二维码、扫码链接和凭据。
 
 ### 搜索与权益预检
 
