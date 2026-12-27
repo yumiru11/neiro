@@ -52,7 +52,6 @@ async fn spawn_tui_mock() -> MockServer {
     let lrc =
         "[ti:晴天]\n[ar:周杰伦]\n[00:00.00]故事的小黄花\n[00:05.00]从出生那年就飘着\n".to_string();
 
-    // MediaSamples 位于全局 OnceLock 目录，进程退出前不会删除。
     spawn_mock(move |req: &MockRequest| {
         let base = common::req_base_url(req);
         match req.path.as_str() {
@@ -129,6 +128,11 @@ impl PtyHarness {
         cmd.env("PATH", path_var);
         cmd.env("HOME", home);
         cmd.env("XDG_CONFIG_HOME", home.join(".config"));
+        for (key, _) in std::env::vars_os() {
+            if common::is_test_env_override(&key) {
+                cmd.env_remove(key);
+            }
+        }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("LANG", "C.UTF-8");
@@ -438,8 +442,6 @@ fn is_private_use(c: char) -> bool {
 
 fn common_global_args(server: &MockServer, tmp: &Path, nerd_font: &str) -> Vec<String> {
     let mut args = vec![
-        "--config".into(),
-        tmp.join("config.toml").to_string_lossy().into_owned(),
         "--session-file".into(),
         tmp.join("session.json").to_string_lossy().into_owned(),
         "--platform".into(),
@@ -543,7 +545,7 @@ async fn pty_full_workflow_export_resize_and_clean_quit() {
         });
         pty.send_key("t");
         pty.wait_screen(Duration::from_secs(8), "封面半块预览", |s| {
-            s.contains("下载时会内嵌高清原图")
+            s.contains("封面原图")
         });
 
         // 6. Enter 打开导出参数弹窗，Esc 只关弹窗不退出应用
@@ -589,7 +591,7 @@ async fn pty_full_workflow_export_resize_and_clean_quit() {
         assert!(!tag.pictures().is_empty(), "内嵌封面缺失");
         let ftags = ffprobe_tags(mp3);
         assert!(
-            ftags.contains_key("KUGOU_HASH") || ftags.contains_key("AUDIO_QUALITY"),
+            ftags.contains_key("KUGOU_HASH") && ftags.contains_key("AUDIO_QUALITY"),
             "缺少 KUGOU_HASH / AUDIO_QUALITY 标签：{ftags:?}"
         );
         let lrcs = list_files_with_ext(&out_dir, "lrc");

@@ -14,8 +14,6 @@ pub struct ExportPlan {
     pub target_ext: String,
     pub need_transcode: bool,
     pub channels_downmix: bool,
-    pub actual_quality_label: String,
-    pub filename_quality_tag: String,
     pub warnings: Vec<String>,
 }
 
@@ -35,6 +33,9 @@ pub fn detect_container_magic(head: &[u8]) -> Option<&'static str> {
     }
     if head.starts_with(b"RIFF") && &head[8..12] == b"WAVE" {
         return Some("wav");
+    }
+    if head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+        return Some("mka");
     }
     if head.starts_with(b"DSD ") {
         return Some("dsf");
@@ -128,7 +129,7 @@ pub async fn probe_audio(path: &Path) -> Result<MediaProbeInfo> {
         .arg("-select_streams")
         .arg("a:0")
         .arg("-show_entries")
-        .arg("stream=codec_name,sample_rate,channels,duration,bit_rate:format=duration,bit_rate")
+        .arg("stream=codec_name,sample_rate,channels,duration,bit_rate:format=format_name,duration,bit_rate")
         .arg("-of")
         .arg("json")
         .arg(path)
@@ -177,28 +178,22 @@ pub async fn probe_audio(path: &Path) -> Result<MediaProbeInfo> {
         bitrate = json_u64(fmt.and_then(|f| f.get("bit_rate")));
     }
 
-    let mut head = [0u8; 16];
-    use tokio::io::AsyncReadExt;
-    let magic_container = match tokio::fs::File::open(path).await {
-        Ok(mut f) => match f.read(&mut head).await {
-            Ok(n) => detect_container_magic(&head[..n]),
-            Err(_) => None,
-        },
-        Err(_) => None,
-    };
-    let container = magic_container.map(str::to_string).unwrap_or_else(|| {
-        match codec.as_str() {
-            "flac" => "flac",
-            "mp3" => "mp3",
-            "vorbis" | "opus" => "ogg",
-            "aac" | "alac" => "m4a",
-            "wavpack" => "wav",
-            c if c.starts_with("pcm_") => "wav",
-            c if c.starts_with("dsd_") => "dsf",
-            _ => "bin",
-        }
-        .to_string()
-    });
+    let formats = fmt
+        .and_then(|f| f.get("format_name"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let container = match formats.split(',').next().unwrap_or("") {
+        "mov" | "mp4" | "m4a" => "m4a",
+        "mp3" => "mp3",
+        "flac" => "flac",
+        "ogg" => "ogg",
+        "wav" => "wav",
+        "dsf" => "dsf",
+        "aac" => "aac",
+        "matroska" => "mka",
+        _ => return Err(Error::Verification("ffprobe 未识别受支持的音频容器".into())),
+    }
+    .to_owned();
 
     Ok(MediaProbeInfo {
         codec,
@@ -255,10 +250,17 @@ pub fn build_export_plan(
         )));
     }
 
-    // 4. 时长完整性校验：长歌曲如果只有约 60 秒，必然是试听片段
-    if song.duration_ms >= 90_000 && probed.duration_secs > 0.0 {
+    if cfg.strict && song.duration_ms == 0 {
+        return Err(Error::Verification("严格模式需要已知曲目时长".into()));
+    }
+
+    // 有参考时长时拒绝明显过短或无法探测时长的文件。
+    if song.duration_ms > 0 {
         let expected_s = song.duration_ms as f64 / 1000.0;
-        if probed.duration_secs < expected_s * 0.80 {
+        if !probed.duration_secs.is_finite()
+            || probed.duration_secs <= 0.0
+            || probed.duration_secs + 2.0 < expected_s * 0.80
+        {
             return Err(Error::Verification(format!(
                 "文件实测时长 {:.1}s 远短于曲目预期 {:.1}s，疑似试听片段/残缺音频，已拒绝导出",
                 probed.duration_secs, expected_s
@@ -268,18 +270,21 @@ pub fn build_export_plan(
 
     let need_downmix = cfg.channels == ChannelMode::Stereo && probed.channels > 2;
     let mut warnings = Vec::new();
-    let actual_quality_label = describe_actual_quality(probed);
-    let filename_quality_tag = quality_tag_for_filename(requested_q, lossless, probed);
+    if cfg.format == OutputFormat::Mp3 && probed.channels > 2 && !need_downmix {
+        return Err(Error::Transcode(
+            "MP3 不能保留多于两个声道，请选择 --channels 2 或其它导出格式".into(),
+        ));
+    }
 
     let need_transcode = match cfg.format {
         OutputFormat::Mp3 => {
-            if probed.codec == "mp3" && !need_downmix {
+            if probed.codec == "mp3" && probed.container == "mp3" && !need_downmix {
                 // 源就是 MP3 且无需下混 -> 直接保留原编码帧，lofty 重写标签，零音质损失
                 false
             } else {
                 if !lossless {
                     warnings.push(format!(
-                        "源编码为 {}（非 MP3 有损源），导出 MP3 需进行有损二次编码；已尽量优先选择 MP3 原 hash 避免此情况",
+                        "源编码为 {}，本次导出会重新编码为 MP3",
                         probed.codec
                     ));
                 } else if probed.container == "flac" {
@@ -292,15 +297,15 @@ pub fn build_export_plan(
             // 上面已保证 lossless == true
             if need_downmix {
                 warnings.push(format!(
-                    "已将 {} 声道无损源下混为 2.0 立体声 FLAC（无损容器内混音）",
+                    "将 {} 声道下混为立体声后编码为 FLAC",
                     probed.channels
                 ));
                 true
-            } else if probed.codec == "flac" {
+            } else if probed.codec == "flac" && probed.container == "flac" {
                 false
             } else {
                 warnings.push(format!(
-                    "源为无损编码 {}（容器 {}），已通过 PCM 域无损转换为 FLAC",
+                    "将 {}（{} 容器）解码为 PCM 并编码为 FLAC，转换可能改变采样参数",
                     probed.codec, probed.container
                 ));
                 true
@@ -331,8 +336,6 @@ pub fn build_export_plan(
         target_ext,
         need_transcode,
         channels_downmix: need_downmix && cfg.format != OutputFormat::Source,
-        actual_quality_label,
-        filename_quality_tag,
         warnings,
     })
 }
@@ -358,33 +361,11 @@ fn describe_actual_quality(p: &MediaProbeInfo) -> String {
     )
 }
 
-fn quality_tag_for_filename(requested_q: Quality, lossless: bool, p: &MediaProbeInfo) -> String {
-    // 文件名标签如实反映最终编码类别，避免有损 MP3 文件名里写着 FLAC
-    if lossless {
-        if p.codec == "flac" {
-            match requested_q {
-                Quality::Flac => "FLAC".to_string(),
-                _ => format!("FLAC-{}", requested_q.short_label()),
-            }
-        } else {
-            format!("无损{}", requested_q.short_label())
-        }
+fn quality_tag_for_filename(p: &MediaProbeInfo) -> String {
+    if p.codec == "mp3" && p.bitrate >= 1000 {
+        format!("MP3 {}k", p.bitrate / 1000)
     } else {
-        match p.codec.as_str() {
-            "mp3" => {
-                if requested_q == Quality::K128 || requested_q == Quality::K320 {
-                    requested_q.as_param().to_string()
-                } else {
-                    format!("MP3({})", requested_q.short_label())
-                }
-            }
-            "vorbis" | "opus" => format!("OGG({})", requested_q.short_label()),
-            other => format!(
-                "{}({})",
-                other.to_ascii_uppercase(),
-                requested_q.short_label()
-            ),
-        }
+        p.codec.to_ascii_uppercase()
     }
 }
 
@@ -402,6 +383,7 @@ pub async fn transcode_file(
     cmd.kill_on_drop(true)
         .arg("-y")
         .arg("-hide_banner")
+        .arg("-nostdin")
         .arg("-loglevel")
         .arg("error")
         .arg("-i")
@@ -518,7 +500,7 @@ pub fn build_target_path(
     quality_tag: &str,
     target_ext: &str,
     overwrite: bool,
-) -> PathBuf {
+) -> Result<PathBuf> {
     let track_str = track_no
         .filter(|t| *t > 0)
         .map(|t| format!("{t:02}"))
@@ -535,230 +517,327 @@ pub fn build_target_path(
         song.album.trim()
     };
 
-    let mut rel_segments = Vec::new();
-    for seg in template.split('/') {
-        if seg.trim().is_empty() {
-            continue;
-        }
-        let expanded = seg
-            .replace("{artist}", artist)
-            .replace("{album}", album)
-            .replace("{title}", &song.title)
-            .replace("{track}", &track_str)
-            .replace("{quality}", quality_tag)
-            .replace("{hash}", &hash_short);
-        let clean = sanitize_component(&expanded, 110);
-        rel_segments.push(clean);
-    }
-    if rel_segments.is_empty() {
-        rel_segments.push("untitled".to_string());
-    }
-
-    // 最后一段文件名主体做 240 字节预算截断，避免 CJK 标题触发 ENAMETOOLONG
-    let last_idx = rel_segments.len() - 1;
-    rel_segments[last_idx] = truncate_utf8_bytes(&rel_segments[last_idx], 220);
-
-    let mut candidate = base_dir.join(rel_segments.join("/"));
-    let stem_base = candidate
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "untitled".into());
-    if !overwrite {
-        let mut probe = base_dir.join(format!("{stem_base}.{target_ext}"));
-        if probe.exists() {
-            let suffixed = format!("{stem_base} ({hash_short})");
-            probe = base_dir.join(format!("{suffixed}.{target_ext}"));
-            let mut n = 1;
-            while probe.exists() && n < 100 {
-                probe = base_dir.join(format!("{suffixed}-{n}.{target_ext}"));
-                n += 1;
+    let values = [
+        ("artist", artist),
+        ("album", album),
+        ("title", song.title.as_str()),
+        ("track", &track_str),
+        ("quality", quality_tag),
+        ("hash", &hash_short),
+    ];
+    let mut relative = PathBuf::new();
+    let mut segments = template
+        .split('/')
+        .filter(|segment| !segment.trim().is_empty())
+        .peekable();
+    while let Some(segment) = segments.next() {
+        let mut remainder = segment;
+        let mut expanded = String::new();
+        while let Some((before, rest)) = remainder.split_once('{') {
+            expanded.push_str(before);
+            let Some((key, after)) = rest.split_once('}') else {
+                expanded.push('{');
+                remainder = rest;
+                break;
+            };
+            if let Some((_, value)) = values.iter().find(|(name, _)| *name == key) {
+                expanded.push_str(value);
+            } else {
+                expanded.push('{');
+                expanded.push_str(key);
+                expanded.push('}');
             }
+            remainder = after;
         }
-        candidate = probe;
-    } else {
-        candidate = base_dir.join(format!("{stem_base}.{target_ext}"));
+        expanded.push_str(remainder);
+        relative.push(sanitize_component(
+            &expanded,
+            if segments.peek().is_none() { 205 } else { 110 },
+        ));
     }
-    candidate
+    if relative.as_os_str().is_empty() {
+        relative.push("untitled");
+    }
+    relative.set_file_name(format!(
+        "{}.{target_ext}",
+        relative.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let target = base_dir.join(relative);
+    if overwrite {
+        return Ok(target);
+    }
+    available_targets(&target, &song.hash)
+        .find(|path| !target_exists(path))
+        .ok_or_else(|| Error::Verification("可用的导出文件名已用完".into()))
 }
 
-/// 原子写辅助文件（同名 `.lrc` / `.krc` / 封面图）：同目录短临时文件 + rename。
-pub fn write_atomic_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| Error::io_path(parent, e))?;
-    }
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let tmp = parent.join(format!(
-        ".neiro-sidecar-{}-{}.tmp",
-        std::process::id(),
-        rand::RngCore::next_u32(&mut rand::rngs::OsRng)
-    ));
-    std::fs::write(&tmp, bytes).map_err(|e| Error::io_path(&tmp, e))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        Error::io_path(path, e)
+fn target_exists(path: &Path) -> bool {
+    [
+        "mp3", "flac", "ogg", "m4a", "wav", "dsf", "aac", "mka", "lrc", "krc", "jpg", "png",
+    ]
+    .into_iter()
+    .any(|ext| path.with_extension(ext).symlink_metadata().is_ok())
+        || path.symlink_metadata().is_ok()
+}
+
+fn available_targets(target: &Path, hash: &str) -> impl Iterator<Item = PathBuf> {
+    let target = target.to_owned();
+    let short = sanitize_component(&hash.chars().take(8).collect::<String>(), 25);
+    (0..=100).map(move |n| {
+        let stem = target.file_stem().unwrap_or_default().to_string_lossy();
+        let ext = target.extension().unwrap_or_default().to_string_lossy();
+        match n {
+            0 => target.clone(),
+            1 => target.with_file_name(format!("{stem} ({short}).{ext}")),
+            _ => target.with_file_name(format!("{stem} ({short}-{n}).{ext}")),
+        }
     })
 }
 
-/// 导出收尾：转码（可选）-> 原子移动到目标路径 -> 写标签（非致命）-> 写同名 .lrc/.krc/封面。
+fn temporary_output(dir: &Path, ext: &str) -> Result<tempfile::NamedTempFile> {
+    tempfile::Builder::new()
+        .prefix(".neiro-export-")
+        .suffix(&format!(".{ext}"))
+        .tempfile_in(dir)
+        .map_err(|e| Error::io_path(dir, e))
+}
+
+fn write_sidecar(path: &Path, bytes: &[u8], overwrite: bool) -> Result<()> {
+    use std::io::Write;
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| Error::io_path(parent, e))?;
+    let mut file = temporary_output(
+        parent,
+        path.extension().and_then(|v| v.to_str()).unwrap_or("tmp"),
+    )?;
+    file.write_all(bytes)
+        .map_err(|e| Error::io_path(file.path(), e))?;
+    let result = if overwrite {
+        file.persist(path)
+    } else {
+        file.persist_noclobber(path)
+    };
+    result.map_err(|e| Error::io_path(path, e.error))?;
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
-pub async fn finalize_export(
-    tmp_download: &Path,
-    final_path: &Path,
+pub(crate) async fn finalize_export(
+    tmp_download: tempfile::NamedTempFile,
     song: &Song,
     hash_used: &str,
     requested_q: Quality,
-    plan: &ExportPlan,
+    source: MediaProbeInfo,
+    plan: ExportPlan,
     cfg: &crate::config::AppConfig,
     meta_track: Option<u32>,
-    lyrics: Option<&ResolvedLyrics>,
-    cover: Option<&CoverData>,
+    lyrics: Option<ResolvedLyrics>,
+    cover: Option<CoverData>,
     cancel: &CancellationToken,
-    mut extra_warnings: Vec<String>,
+    mut warnings: Vec<String>,
 ) -> Result<ExportOutcome> {
-    use std::fs;
-
-    if let Some(parent) = final_path.parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|e| Error::io_path(parent, e))?;
-    }
-
-    let mut all_warnings = plan.warnings.clone();
-    all_warnings.append(&mut extra_warnings);
+    // 先取得实测编码，再展开可能含有 {quality} 的目录模板。
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-
-    if plan.need_transcode {
-        let parent = final_path.parent().unwrap_or_else(|| Path::new("."));
-        let trans_tmp = parent.join(format!(
-            ".neiro-ff-{}-{}.{}",
-            std::process::id(),
-            rand::RngCore::next_u32(&mut rand::rngs::OsRng),
-            plan.target_ext
-        ));
-        struct CleanupOnDrop(PathBuf);
-        impl Drop for CleanupOnDrop {
-            fn drop(&mut self) {
-                let _ = fs::remove_file(&self.0);
-            }
-        }
-        let _guard = CleanupOnDrop(trans_tmp.clone());
-        // 转码失败时只清理临时转码文件（由 CleanupOnDrop 负责），绝不删除同名既有文件：
-        // 若用户开启 overwrite，目标路径原有的好文件必须保持原样直到新文件成功 rename。
-        transcode_file(tmp_download, &trans_tmp, plan, cfg, cancel).await?;
-        fs::rename(&trans_tmp, final_path).map_err(|e| Error::io_path(final_path, e))?;
-    } else {
-        fs::rename(tmp_download, final_path).map_err(|e| Error::io_path(final_path, e))?;
-    }
-
-    // 最终文件再 probe 一次，确保 outcome 反映真实导出文件编码/采样率/声道
-    let final_probe = probe_audio(final_path).await.unwrap_or_else(|e| {
-        all_warnings.push(format!("导出后 ffprobe 复核失败：{e}"));
-        crate::model::MediaProbeInfo {
-            codec: if plan.target_ext == "flac" {
-                "flac"
-            } else {
-                "mp3"
-            }
-            .into(),
-            container: plan.target_ext.clone(),
-            sample_rate: 0,
-            channels: 0,
-            duration_secs: 0.0,
-            bitrate: 0,
-        }
-    });
-
-    // 转码后再复核一次目标容器与编码一致性（严防假无损漏网）
-    if plan.target_ext == "flac" && final_probe.codec != "flac" {
-        let _ = fs::remove_file(final_path);
-        return Err(Error::FakeLossless(format!(
-            "导出后复核发现目标扩展名为 .flac 但编码为 {}，已删除错误文件",
-            final_probe.codec
-        )));
-    }
-
-    let meta = TagMetadata::from_song(
-        song,
-        hash_used,
-        describe_actual_quality(&final_probe),
-        meta_track,
-    );
-
-    let lyric_text = if cfg.embed_lyrics {
-        lyrics.map(|l| l.lrc.as_str())
+    let encoded = if plan.need_transcode {
+        let file = temporary_output(&cfg.output_dir, &plan.target_ext)?;
+        transcode_file(tmp_download.path(), file.path(), &plan, cfg, cancel).await?;
+        Some(file)
     } else {
         None
     };
-    let cover_for_tag = if cfg.embed_cover { cover } else { None };
-
-    let mut tags_written = false;
-    if plan.target_ext != "bin" {
-        match write_tags(
-            final_path,
-            &plan.target_ext,
-            &meta,
-            lyric_text,
-            cover_for_tag,
-        ) {
-            Ok(()) => tags_written = true,
-            Err(e) => all_warnings.push(format!("{e}（音频文件已保留）")),
+    let (prepared, measured) = if let Some(file) = encoded.as_ref() {
+        let probe = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+            result = probe_audio(file.path()) => result?,
+        };
+        if probe.container != plan.target_ext || probe.codec != plan.target_ext {
+            return Err(Error::Verification(format!(
+                "转码结果与目标格式 {} 不一致",
+                plan.target_ext
+            )));
         }
-    }
-
-    let lyrics_embedded = lyric_text.is_some() && tags_written;
-    let cover_embedded = cover_for_tag.is_some() && tags_written;
-
-    let mut lrc_path = None;
-    if let Some(l) = lyrics {
-        if cfg.write_lrc {
-            let lp = final_path.with_extension("lrc");
-            match write_atomic_file(&lp, l.lrc.as_bytes()) {
-                Ok(()) => lrc_path = Some(lp),
-                Err(e) => all_warnings.push(format!("写入外挂 .lrc 失败：{e}")),
-            }
+        if plan.channels_downmix && probe.channels != 2 {
+            return Err(Error::Verification("转码结果不是立体声".into()));
         }
-        if cfg.write_krc
-            && let Some(krc) = l.raw_krc.as_deref()
-        {
-            match crate::lyric::encode_krc(krc) {
-                Ok(bytes) => {
-                    let kp = final_path.with_extension("krc");
-                    if let Err(e) = write_atomic_file(&kp, &bytes) {
-                        all_warnings.push(format!("写入外挂 .krc 失败：{e}"));
-                    }
+        (file.path().to_owned(), probe)
+    } else {
+        (tmp_download.path().to_owned(), source)
+    };
+    warnings.extend(plan.warnings);
+    let target = build_target_path(
+        &cfg.output_dir,
+        &cfg.filename_template,
+        song,
+        meta_track,
+        &quality_tag_for_filename(&measured),
+        &plan.target_ext,
+        true,
+    )?;
+    let dir = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .to_owned();
+    let actual_quality_label = describe_actual_quality(&measured);
+    let meta = TagMetadata::from_song(song, hash_used, actual_quality_label.clone(), meta_track);
+    let song_hash = song.hash.clone();
+    let cfg = cfg.clone();
+    let cancel = cancel.clone();
+
+    tokio::task::spawn_blocking(move || {
+        // 保持转码临时文件存活，直到提交副本写完。
+        let _inputs = (encoded, tmp_download);
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| Error::io_path(&dir, e))?;
+        let mut staged = temporary_output(&dir, &plan.target_ext)?;
+        std::fs::copy(&prepared, staged.path()).map_err(|e| Error::io_path(staged.path(), e))?;
+
+        let lyric_text = lyrics
+            .as_ref()
+            .filter(|_| cfg.embed_lyrics)
+            .map(|l| l.lrc.as_str())
+            .filter(|text| !text.trim().is_empty());
+        let cover_tag = cover.as_ref().filter(|_| cfg.embed_cover);
+        let mut tags_written = false;
+        if matches!(plan.target_ext.as_str(), "mp3" | "flac" | "ogg") {
+            let tagged = (|| {
+                let file = temporary_output(&dir, &plan.target_ext)?;
+                std::fs::copy(staged.path(), file.path())
+                    .map_err(|e| Error::io_path(file.path(), e))?;
+                write_tags(file.path(), &plan.target_ext, &meta, lyric_text, cover_tag)?;
+                Ok::<_, Error>(file)
+            })();
+            match tagged {
+                Ok(file) => {
+                    staged = file;
+                    tags_written = true;
                 }
-                Err(e) => all_warnings.push(format!("编码 .krc 失败：{e}")),
+                Err(e) => warnings.push(format!("未写入标签，已保留原音频：{e}")),
+            }
+        } else if lyric_text.is_some() || cover_tag.is_some() {
+            warnings.push(format!("当前不支持为 .{} 写入内嵌标签", plan.target_ext));
+        }
+
+        // Same-directory exports cooperate when choosing a shared sidecar basename.
+        #[cfg(unix)]
+        let _directory_lock = {
+            let directory = std::fs::File::open(&dir).map_err(|e| Error::io_path(&dir, e))?;
+            // Some shared Android filesystems do not support locking directories.
+            directory.lock().ok().map(|()| directory)
+        };
+        let final_path = if cfg.overwrite {
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            staged
+                .persist(&target)
+                .map_err(|e| Error::io_path(&target, e.error))?;
+            target
+        } else {
+            let mut committed = None;
+            for path in available_targets(&target, &song_hash) {
+                if target_exists(&path) {
+                    continue;
+                }
+                if cancel.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                match staged.persist_noclobber(&path) {
+                    Ok(_) => {
+                        committed = Some(path);
+                        break;
+                    }
+                    Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        staged = e.file
+                    }
+                    Err(e) => return Err(Error::io_path(&path, e.error)),
+                }
+            }
+            committed.ok_or_else(|| Error::Verification("可用的导出文件名已用完".into()))?
+        };
+
+        let mut lrc_path = None;
+        let mut save = |ext: &str, bytes: &[u8]| {
+            let path = final_path.with_extension(ext);
+            match write_sidecar(&path, bytes, cfg.overwrite) {
+                Ok(()) => Some(path),
+                Err(e) => {
+                    warnings.push(format!("未写入 .{ext} 附件：{e}"));
+                    None
+                }
+            }
+        };
+        if let Some(l) = &lyrics
+            && cfg.write_lrc
+        {
+            lrc_path = save("lrc", l.lrc.as_bytes());
+        }
+        if let Some(c) = &cover
+            && cfg.save_cover
+        {
+            save(c.extension(), &c.bytes);
+        }
+        if cfg.write_krc {
+            match lyrics.as_ref().and_then(|l| l.raw_krc.as_deref()) {
+                Some(text) => match crate::lyric::encode_krc(text) {
+                    Ok(bytes) => {
+                        save("krc", &bytes);
+                    }
+                    Err(e) => warnings.push(format!("未写入 .krc 附件：{e}")),
+                },
+                None => warnings.push("未取得通过校验的 KRC 歌词".into()),
             }
         }
-    }
-    if cfg.save_cover
-        && let Some(c) = cover
-    {
-        let cp = final_path.with_extension(c.extension());
-        if let Err(e) = write_atomic_file(&cp, &c.bytes) {
-            all_warnings.push(format!("保存封面图片失败：{e}"));
+        if cfg.overwrite {
+            for (ext, generated) in [
+                ("lrc", cfg.write_lrc && lyrics.is_some()),
+                (
+                    "krc",
+                    cfg.write_krc && lyrics.as_ref().is_some_and(|l| l.raw_krc.is_some()),
+                ),
+                (
+                    "jpg",
+                    cfg.save_cover && cover.as_ref().is_some_and(|c| c.extension() == "jpg"),
+                ),
+                (
+                    "png",
+                    cfg.save_cover && cover.as_ref().is_some_and(|c| c.extension() == "png"),
+                ),
+            ] {
+                if !generated && final_path.with_extension(ext).exists() {
+                    warnings.push(format!("已有同名 .{ext} 附件保留，请确认与新音频匹配"));
+                }
+            }
         }
-    }
 
-    let actual_quality_label = describe_actual_quality(&final_probe);
-    Ok(ExportOutcome {
-        path: final_path.to_path_buf(),
-        container: final_probe.container,
-        codec: final_probe.codec,
-        sample_rate: final_probe.sample_rate,
-        channels: final_probe.channels,
-        actual_quality_label,
-        quality_param: requested_q.as_param().to_string(),
-        transcoded: plan.need_transcode,
-        channels_downmixed: plan.channels_downmix,
-        tags_written,
-        lyrics_embedded,
-        cover_embedded,
-        lrc_path,
-        warnings: all_warnings,
+        Ok(ExportOutcome {
+            path: final_path,
+            container: measured.container,
+            codec: measured.codec,
+            sample_rate: measured.sample_rate,
+            channels: measured.channels,
+            actual_quality_label,
+            quality_param: requested_q.as_param().to_owned(),
+            transcoded: plan.need_transcode,
+            channels_downmixed: plan.channels_downmix,
+            tags_written,
+            lyrics_embedded: lyric_text.is_some() && tags_written,
+            cover_embedded: cover_tag.is_some() && tags_written,
+            lrc_path,
+            warnings,
+        })
     })
+    .await
+    .map_err(|e| Error::Verification(format!("导出收尾任务异常：{e}")))?
 }
 
 #[cfg(test)]
@@ -805,7 +884,8 @@ mod tests {
             "320",
             "mp3",
             false,
-        );
+        )
+        .unwrap();
         std::fs::write(&p1, b"existing").unwrap();
         let p2 = build_target_path(
             dir.path(),
@@ -815,9 +895,78 @@ mod tests {
             "320",
             "mp3",
             false,
-        );
+        )
+        .unwrap();
         assert_ne!(p1, p2);
         assert_eq!(std::fs::read(&p1).unwrap(), b"existing");
+    }
+
+    #[test]
+    fn filename_template_preserves_hierarchy_and_does_not_expand_injected_placeholders() {
+        let song = Song::from_search_value(&serde_json::json!({
+            "FileHash": "abcdef0123456789", "SongName": "{quality}", "SingerName": "Artist",
+            "AlbumName": "Album"
+        }))
+        .unwrap();
+        let path = build_target_path(
+            Path::new("out"),
+            "{artist}/{album}/{title} [{quality}]",
+            &song,
+            None,
+            "MP3 320k",
+            "mp3",
+            true,
+        )
+        .unwrap();
+        assert_eq!(path, Path::new("out/Artist/Album/{quality} [MP3 320k].mp3"));
+    }
+
+    #[tokio::test]
+    async fn cancelled_submissions_leave_existing_output_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("Track.mp3");
+        std::fs::write(&target, b"existing").unwrap();
+        let cfg = crate::config::AppConfig {
+            output_dir: dir.path().to_owned(),
+            filename_template: "{title}".into(),
+            overwrite: true,
+            ..Default::default()
+        };
+        let song = Song::from_search_value(&serde_json::json!({
+            "FileHash": "abcdef0123456789", "SongName": "Track"
+        }))
+        .unwrap();
+        let source = MediaProbeInfo {
+            codec: "mp3".into(),
+            container: "mp3".into(),
+            sample_rate: 44100,
+            channels: 2,
+            duration_secs: 10.0,
+            bitrate: 128_000,
+        };
+        let plan = build_export_plan(&song, Quality::K128, &source, &cfg).unwrap();
+        let tmp = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let error = finalize_export(
+            tmp,
+            &song,
+            &song.hash,
+            Quality::K128,
+            source,
+            plan,
+            &cfg,
+            None,
+            None,
+            None,
+            &cancel,
+            Vec::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, Error::Cancelled));
+        assert_eq!(std::fs::read(target).unwrap(), b"existing");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

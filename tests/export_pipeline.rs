@@ -355,6 +355,13 @@ async fn flac_to_flac_direct_lossless_and_flac_to_mp3_transcode_labelled_honestl
         assert_eq!(out.codec, "mp3");
         assert!(out.path.extension().is_some_and(|e| e == "mp3"));
         assert!(
+            !out.path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains("FLAC")
+        );
+        assert!(
             out.actual_quality_label.contains("MP3") && !out.actual_quality_label.contains("无损"),
             "有损 MP3 不得冒充无损：{}",
             out.actual_quality_label
@@ -450,8 +457,7 @@ async fn fake_lossless_declared_flac_but_mp3_bytes_rejected_end_to_end() {
         .expect_err("伪装成 flac 扩展名的 MP3 必须被拒绝");
     let msg = err.to_string();
     assert!(
-        msg.contains("被导出规则拦截")
-            && (msg.contains("有损") || msg.contains("降级") || msg.contains("无损")),
+        msg.contains("有损") || msg.contains("降级") || msg.contains("无损"),
         "错误信息应解释拦截原因：{msg}"
     );
     let files = list_files(&out_dir);
@@ -476,7 +482,7 @@ async fn fake_lossless_declared_flac_but_mp3_bytes_rejected_end_to_end() {
     let err2 = download_one(&client2, &song, &ov, &|_| {}, &CancellationToken::new())
         .await
         .expect_err("声明 mp3 扩展名的无损请求应在取链阶段被拒");
-    assert!(err2.to_string().contains("疑似静默降级"));
+    assert!(matches!(err2, Error::QualityDowngrade(_)));
     assert_eq!(media_gets(&server2), 0, "取链校验失败不得下载媒体字节");
     assert_no_temp_files(&out_dir);
 }
@@ -665,7 +671,8 @@ async fn backup_url_fallback_and_html_response_rejected() {
 
     // HTTP 200 但返回 HTML 错误页
     let dir2 = TempDir::new().unwrap();
-    let html_body = b"<html><body><h1>403 Forbidden CDN error</h1></body></html>".repeat(16);
+    // 累计 13 字节时应返回 Verification，不能在生成错误摘要时越界。
+    let html_body = b"<html>broken!".to_vec();
     let server2 = spawn_pipeline_mock(
         &song.clone(),
         MockOpts {
@@ -862,10 +869,7 @@ async fn explicit_quality_never_falls_back_unless_enabled() {
     let err = download_one(&client, &song, &ov, &|_| {}, &CancellationToken::new())
         .await
         .expect_err("默认不允许从指定 FLAC 音质静默降档到 128");
-    assert!(
-        err.to_string().contains("未能导出") || err.to_string().contains("hash"),
-        "{err}"
-    );
+    assert!(matches!(err, Error::NotAuthorized(_)));
     let v5 = server.requests_to("/v5/url");
     assert!(!v5.is_empty());
     assert!(

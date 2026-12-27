@@ -2,9 +2,8 @@
 //!
 //! - 文件格式为 JSON（`~/.neiro/session.json`，可用 `--session-file` / `NEIRO_SESSION_FILE` 覆盖）；
 //! - `platforms.standard` 与 `platforms.lite` 完全独立，设备 `guid/mid/dev/dfid` 与 token 互不覆盖；
-//! - 写入采用同目录临时文件 + 原子 rename，权限强制 `0600`（目录 `0700`）；
-//! - 更新前在锁内重读磁盘以合并其它进程对另一平台会话的写入，避免互相覆盖；
-//! - 请求时只短暂读锁克隆快照，`.await` 期间绝不持锁。
+//! - 会话文件使用同目录临时文件提交，Unix 下从创建起使用私有权限。
+//! - 独立锁文件保护跨进程的读取、修改和提交。
 
 use crate::crypto::{md5_hex, mid_from_guid, random_alnum};
 use crate::error::{Error, Result};
@@ -13,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -136,7 +134,7 @@ impl PlatformSession {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct SessionFile {
     #[serde(default = "default_version")]
     version: u32,
@@ -150,32 +148,24 @@ fn default_version() -> u32 {
     1
 }
 
+impl Default for SessionFile {
+    fn default() -> Self {
+        Self {
+            version: default_version(),
+            last_platform: None,
+            platforms: BTreeMap::new(),
+        }
+    }
+}
+
 pub struct SessionStore {
     path: PathBuf,
-    lock: Mutex<()>,
 }
 
 impl SessionStore {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
-        let path = path.into();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| Error::io_path(parent, e))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-            }
-        }
-        let store = Self {
-            path,
-            lock: Mutex::new(()),
-        };
-        // 确保文件存在且权限为 0600
-        {
-            let _guard = store.lock.lock().unwrap_or_else(|e| e.into_inner());
-            let file = store.read_disk_locked().unwrap_or_default();
-            store.write_disk_locked(&file)?;
-        }
+        let store = Self { path: path.into() };
+        store.read_disk()?;
         Ok(store)
     }
 
@@ -183,114 +173,125 @@ impl SessionStore {
         &self.path
     }
 
-    fn read_disk_locked(&self) -> Result<SessionFile> {
-        if !self.path.exists() {
-            return Ok(SessionFile {
-                version: 1,
-                ..SessionFile::default()
-            });
-        }
-        let text = fs::read_to_string(&self.path).map_err(|e| Error::io_path(&self.path, e))?;
-        if text.trim().is_empty() {
-            return Ok(SessionFile {
-                version: 1,
-                ..SessionFile::default()
-            });
-        }
-        serde_json::from_str(&text).map_err(|e| {
-            Error::Config(format!(
-                "会话文件 {} 已损坏（{}），请备份后删除或使用 --session-file 指定新路径",
-                self.path.display(),
-                e
-            ))
-        })
+    fn parent(&self) -> &Path {
+        self.path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
     }
 
-    fn write_disk_locked(&self, file: &SessionFile) -> Result<()> {
+    fn write_lock(&self) -> Result<fs::File> {
+        let parent = self.parent();
+        let mut dir = fs::DirBuilder::new();
+        dir.recursive(true);
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+            dir.mode(0o700);
+            options.mode(0o600);
+        }
+        dir.create(parent).map_err(|e| Error::io_path(parent, e))?;
+        let mut name = self.path.file_name().unwrap_or_default().to_os_string();
+        name.push(".lock");
+        let path = parent.join(name);
+        let lock = options.open(&path).map_err(|e| Error::io_path(&path, e))?;
+        lock.lock().map_err(|e| Error::io_path(&path, e))?;
+        Ok(lock)
+    }
+
+    fn read_disk(&self) -> Result<SessionFile> {
+        let text = match fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(SessionFile::default()),
+            Err(e) => return Err(Error::io_path(&self.path, e)),
+        };
+        let file: SessionFile = serde_json::from_str(&text).map_err(|e| {
+            Error::Config(format!(
+                "会话文件 {} 已损坏（{e}），请先备份",
+                self.path.display()
+            ))
+        })?;
+        if file.version != default_version() {
+            return Err(Error::Config(format!(
+                "不支持会话文件版本 {}",
+                file.version
+            )));
+        }
+        Ok(file)
+    }
+
+    fn write_disk(&self, file: &SessionFile) -> Result<()> {
+        use std::io::Write;
+
+        let mut tmp = tempfile::NamedTempFile::new_in(self.parent())
+            .map_err(|e| Error::io_path(self.parent(), e))?;
         let data = serde_json::to_vec_pretty(file)
             .map_err(|e| Error::Config(format!("序列化会话失败：{e}")))?;
-        let tmp = self.path.with_file_name(format!(
-            ".{}.tmp-{}-{}",
-            self.path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("session"),
-            std::process::id(),
-            random_alnum(4, b"0123456789abcdef")
-        ));
-        fs::write(&tmp, data).map_err(|e| Error::io_path(&tmp, e))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
-                .map_err(|e| Error::io_path(&tmp, e))?;
-        }
-        fs::rename(&tmp, &self.path).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            Error::io_path(&self.path, e)
-        })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(0o600));
-        }
+        tmp.write_all(&data)
+            .and_then(|()| tmp.as_file().sync_all())
+            .map_err(|e| Error::io_path(tmp.path(), e))?;
+        tmp.persist(&self.path)
+            .map_err(|e| Error::io_path(&self.path, e.error))?;
         Ok(())
     }
 
-    pub fn snapshot(&self, platform: Platform) -> Result<PlatformSession> {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut file = self.read_disk_locked()?;
-        if let Some(s) = file.platforms.get(platform.as_str()) {
-            return Ok(s.clone());
-        }
-        let s = PlatformSession::new_device();
-        file.platforms
-            .insert(platform.as_str().to_string(), s.clone());
-        file.last_platform = Some(platform);
-        self.write_disk_locked(&file)?;
-        Ok(s)
+    pub fn existing(&self, platform: Platform) -> Result<Option<PlatformSession>> {
+        Ok(self.read_disk()?.platforms.remove(platform.as_str()))
     }
 
-    pub fn last_platform(&self) -> Option<Platform> {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.read_disk_locked().ok()?.last_platform
+    pub fn snapshot(&self, platform: Platform) -> Result<PlatformSession> {
+        if let Some(session) = self.existing(platform)? {
+            return Ok(session);
+        }
+        let _lock = self.write_lock()?;
+        let mut file = self.read_disk()?;
+        if let Some(session) = file.platforms.get(platform.as_str()) {
+            return Ok(session.clone());
+        }
+        let session = PlatformSession::new_device();
+        file.platforms
+            .insert(platform.as_str().to_owned(), session.clone());
+        file.last_platform = Some(platform);
+        self.write_disk(&file)?;
+        Ok(session)
     }
 
     pub fn update<F>(&self, platform: Platform, mutate: F) -> Result<PlatformSession>
     where
         F: FnOnce(&mut PlatformSession),
     {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut file = self.read_disk_locked()?;
+        let _lock = self.write_lock()?;
+        let mut file = self.read_disk()?;
         let entry = file
             .platforms
-            .entry(platform.as_str().to_string())
-            .or_insert_with(PlatformSession::new_device);
+            .entry(platform.as_str().to_owned())
+            .or_default();
         mutate(entry);
         entry.updated_at = now_secs();
         file.last_platform = Some(platform);
         let out = entry.clone();
-        self.write_disk_locked(&file)?;
+        self.write_disk(&file)?;
         Ok(out)
     }
 
     pub fn clear_platform(&self, platform: Platform) -> Result<bool> {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut file = self.read_disk_locked()?;
-        // 退出登录保留设备身份（guid/mid/dev/dfid），仅清除凭证，避免设备指纹变化触发风控。
-        let had_token = file
-            .platforms
-            .get(platform.as_str())
-            .map(|s| !s.token.is_empty())
-            .unwrap_or(false);
-        if let Some(entry) = file.platforms.get_mut(platform.as_str()) {
-            entry.token.clear();
-            entry.userid = 0;
-            entry.t1.clear();
-            entry.nickname = None;
-            entry.updated_at = now_secs();
+        if self.existing(platform)?.is_none() {
+            return Ok(false);
         }
-        self.write_disk_locked(&file)?;
+        let _lock = self.write_lock()?;
+        let mut file = self.read_disk()?;
+        let Some(entry) = file.platforms.get_mut(platform.as_str()) else {
+            return Ok(false);
+        };
+        let had_token = !entry.token.is_empty();
+        entry.token.clear();
+        entry.userid = 0;
+        entry.t1.clear();
+        entry.nickname = None;
+        entry.updated_at = now_secs();
+        self.write_disk(&file)?;
         Ok(had_token)
     }
 }
@@ -346,6 +347,42 @@ mod tests {
         }
         let raw = fs::read_to_string(&path).unwrap();
         assert!(raw.contains("standard") && raw.contains("lite"));
+    }
+
+    #[test]
+    fn corrupt_session_is_preserved_and_open_keeps_parent_permissions() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let before = fs::metadata(dir.path()).unwrap().permissions();
+        fs::write(&path, "{broken").unwrap();
+        assert!(SessionStore::open(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{broken");
+        assert_eq!(fs::metadata(dir.path()).unwrap().permissions(), before);
+    }
+
+    #[test]
+    fn two_stores_preserve_both_platform_updates() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let standard = SessionStore::open(&path).unwrap();
+        let lite = SessionStore::open(&path).unwrap();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for (store, platform, userid) in [
+                (&standard, Platform::Standard, 10),
+                (&lite, Platform::Lite, 20),
+            ] {
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    store
+                        .update(platform, |session| session.userid = userid)
+                        .unwrap();
+                });
+            }
+        });
+        assert_eq!(standard.snapshot(Platform::Standard).unwrap().userid, 10);
+        assert_eq!(lite.snapshot(Platform::Lite).unwrap().userid, 20);
     }
 
     #[test]

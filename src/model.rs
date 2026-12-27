@@ -52,6 +52,8 @@ pub struct Song {
     pub album_audio_id: u64,
     pub mix_song_id: u64,
     pub duration_ms: u64,
+    #[serde(default)]
+    pub track_no: Option<u32>,
     pub cover_url: Option<String>,
     pub privilege: Option<i64>,
     #[serde(default)]
@@ -106,13 +108,15 @@ impl Song {
             album_audio_id = mix_song_id;
         }
 
-        // 搜索接口 Duration 为秒；兼容已经是毫秒的情况
-        let raw_dur = loose_u64(v.get("Duration").or_else(|| v.get("duration")));
-        let duration_ms = if raw_dur > 0 && raw_dur < 100_000 {
-            raw_dur * 1000
-        } else {
-            raw_dur
-        };
+        let duration_ms = v.get("duration_ms").map_or_else(
+            || loose_u64(v.get("Duration").or_else(|| v.get("duration"))).saturating_mul(1000),
+            |ms| loose_u64(Some(ms)),
+        );
+        let track_no = u32::try_from(loose_u64(
+            v.get("TrackNumber").or_else(|| v.get("track_no")),
+        ))
+        .ok()
+        .filter(|n| *n > 0);
 
         let mut hashes = BTreeMap::new();
         let mut sizes = BTreeMap::new();
@@ -135,7 +139,7 @@ impl Song {
             }
             let br = loose_u64(v.get(br_key)) as u32;
             if br > 0 {
-                bitrate_hint.insert(q.to_string(), br);
+                bitrate_hint.insert(q.to_string(), crate::quality::normalize_bitrate(br));
             }
         }
 
@@ -189,6 +193,7 @@ impl Song {
             album_audio_id,
             mix_song_id,
             duration_ms,
+            track_no,
             cover_url,
             privilege,
             sizes,
@@ -213,7 +218,9 @@ impl Song {
             if let Some(br) = ai.get("bitrate") {
                 let b = loose_u64(Some(br));
                 if b > 0 {
-                    self.bitrate_hint.entry("128".into()).or_insert(b as u32);
+                    self.bitrate_hint
+                        .entry("128".into())
+                        .or_insert(crate::quality::normalize_bitrate(b as u32));
                 }
             }
         }
@@ -361,7 +368,7 @@ pub struct MediaProbeInfo {
 
 #[derive(Debug, Clone)]
 pub struct ExportOutcome {
-    pub path: PathBufAlias,
+    pub path: std::path::PathBuf,
     pub container: String,
     pub codec: String,
     pub sample_rate: u32,
@@ -373,8 +380,6 @@ pub struct ExportOutcome {
     pub tags_written: bool,
     pub lyrics_embedded: bool,
     pub cover_embedded: bool,
-    pub lrc_path: Option<PathBufAlias>,
+    pub lrc_path: Option<std::path::PathBuf>,
     pub warnings: Vec<String>,
 }
-
-pub type PathBufAlias = std::path::PathBuf;

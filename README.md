@@ -7,15 +7,13 @@
 
 > `neiro` 意为“音色”（日语 ねいろ），是一个支持 Nerd Font 的现代终端音乐下载工作站。
 
-> 声明：这是本人自用的Vibe Coding产物，请您注意甄别代码质量可靠程度，您也完全可以使用更成熟可靠的开源项目而不是使用这个一小时速成的装的有模有样的史山项目-_-（）
-> 
-> 真的有人会看到这个项目么？
+> 早期实验项目。当前自动化验证使用本地模拟服务，线上接口兼容性可能随平台更新而变化。
 
 `neiro` 是一个纯 Rust 编写的命令行与全屏终端（TUI）工具，支持**酷狗音乐标准版（standard）**与**酷狗概念版（lite）**双平台身份：可选扫码登录、关键词搜索、音质与权益预检、按音质下载并导出 `.mp3` / `.flac` / 源格式文件，自动内嵌**歌词、封面、曲目信息**，并可用 `▀` 半块字符在终端预览歌词和封面。
 
 > **合规与许可声明**
 > - 本工具仅获取当前账号本身有权播放的**完整曲目**；不破解 `.kgm/.kgma` DRM、不绕过 VIP/付费墙、不拼接试听片段、不自动签到领 VIP、不伪造滑块/风控指纹。
-> - 严格遵守“有损绝不伪装无损”：绝不把 MP3/AAC 转码或封装成 `.flac`；导出后用 `ffprobe` 复核编码并写入真实的 `AUDIO_QUALITY` 标签。
+> - 导出前用 `ffprobe` 核对编码，拒绝把识别为有损的源转成 FLAC。`AUDIO_QUALITY` 标签记录输出编码。探测只能识别编码，无法证明音源的制作历史。
 > - 请遵守所在地法律法规、平台用户协议与音乐版权规定，仅用于个人已获授权内容的备份。音乐版权归原权利人所有。本项目与酷狗公司无任何隶属或官方关系。
 
 ---
@@ -32,8 +30,8 @@
 - **元数据完整**：`lofty` 写入标题/歌手/专辑、歌词（内嵌 + 同名 `.lrc`）、封面（JPEG/PNG 原图、WebP 自动转 PNG），附 `KUGOU_HASH` 与 `AUDIO_QUALITY` 自定义标签。
 - **现代化 TUI**：
   - 列表 + 四标签详情（歌词 / 音质权益 / 封面半块预览 / 曲目信息）+ 底部导出配置栏与状态栏；
-  - 中文输入法与终端**括号粘贴**支持、250ms 高亮防抖预览、过期异步响应丢弃、多选批量下载、任务队列与即时取消；
-  - 默认 **Nerd Font**，`--nerd-font off` 一键回退普通 Unicode/ASCII（全界面零私用区字符）；
+  - 中文输入法与终端**括号粘贴**支持、250ms 高亮防抖预览、过期异步响应丢弃、多选批量下载、任务队列与提交前取消；
+  - 默认 **Nerd Font**，`--nerd-font off` 一键回退普通 Unicode/ASCII（内置图标使用普通字符）；
   - 鼠标捕获默认关闭（方便直接拖选复制），`m` 可开启鼠标点击/滚轮；`q` / `Ctrl+C` / 外部 `SIGTERM` 安全恢复终端。
 
 ---
@@ -108,6 +106,10 @@ brew install ffmpeg
 - **不需要**系统安装 Nerd Font 也能运行 `--nerd-font off`；若要显示 Nerd Font 图标，请在终端模拟器设置中选用任意 Nerd Font（如 `JetBrainsMono Nerd Font`、`Symbols Nerd Font` 等）。
 - 预编译二进制（安装包内为同一可执行文件）为 Linux GNU 动态链接版本，提供 `x86_64` 与 `aarch64` 两种架构；仅依赖 `libc` / `libm` / `libgcc_s`（TLS 由纯 Rust `rustls` 提供，不依赖系统 OpenSSL），要求 **`GLIBC >= 2.39`**（如 Ubuntu 24.04+、Debian 13+）。**Ubuntu 22.04 等 glibc 较老的系统请使用源码包执行 `cargo build --release` 自行编译**，源码编译后可在本机任意现代 Linux 直接运行。
 
+### Android / Termux
+
+Release 中的 `aarch64-unknown-linux-gnu` 使用 glibc，Termux 原生环境使用 Android/Bionic。可在原生 Termux 安装 `rust` 和 `ffmpeg` 后尝试从源码构建。建议先在 `$HOME` 下测试导出与会话存储，再检查共享存储是否支持所需的文件提交操作。当前发布矩阵只验证 GNU/Linux。
+
 ### 从源码构建
 
 需要 Rust `>= 1.89`（edition 2024）：
@@ -169,8 +171,8 @@ neiro --platform lite download 周杰伦 晴天 --index 1 -q 320 -f mp3 -o ~/Mus
 # 指定无损 FLAC（源必须是无损；--index 支持 1,3 或 2-5 区间，或用 --all 下载整页）
 neiro --platform lite download 周杰伦 晴天 --index 1 -q flac -f flac -o ~/Music/lossless
 
-# 显式允许回退低音质（默认 false：指定 flac 拿不到时宁可报错也不静默下到 128k）
-neiro --platform lite download 周杰伦 晴天 -q flac -f flac --fallback
+# 允许回退到较低档位，并统一输出 MP3
+neiro --platform lite download 周杰伦 晴天 -q flac -f mp3 --fallback
 
 # 直接按 hash 下载多首（逗号分隔或多次 --hash），不触发搜索
 neiro --platform lite download --hash HASH1,HASH2 -q best -f source
@@ -178,7 +180,7 @@ neiro --platform lite download --hash HASH1,HASH2 -q best -f source
 # 多声道/全景声资源下混为立体声 MP3（320k），开启覆盖写（失败不会损坏旧文件）
 neiro --platform lite download --hash HASH --quality viper_atmos --format mp3 --bitrate 320k --channels 2 --overwrite
 
-# 只预检和解析直链（不下载音频字节；输出隐藏签名 query，只显示主机/路径与预计编码）
+# 只预检和解析直链（不下载音频字节；输出隐藏签名 query，只显示主机与上游格式提示）
 neiro --platform lite download 周杰伦 晴天 -q 320 --dry-run
 ```
 
@@ -195,12 +197,13 @@ neiro --platform lite download 周杰伦 晴天 -q 320 --dry-run
 | `--no-lyrics` / `--no-lrc` / `--no-cover` | 分别关闭内嵌歌词 / 同名 `.lrc`（默认开启）/ 内嵌封面；`--save-cover` 另存封面图，`--krc` 额外写 `.krc` |
 | `--fallback` | 指定音质不可用时允许按链回退（默认关闭） |
 | `--overwrite` | 覆盖已存在同名文件（默认不覆盖，自动追加 hash 后缀） |
-| `--strict` | 严格模式：指定音质不跨音质回退并强制严格校验 |
+| `--strict` | 禁止指定音质跨档回退，并要求已知曲目时长用于校验 |
+| `--no-overwrite` | 即使配置启用了覆盖也保留现有文件 |
 | `--concurrency <1..=8>` | 并发下载任务数（默认取配置或 2） |
 | `--prefer-auth-chain` | 优先使用登录后的 Auth 播放链（`/tracker/v5/url`，常为 OGG）而非 `/v5/url` 直连（需登录态） |
-| `--dry-run` | 只解析与预检，不下载媒体 |
+| `--dry-run` | 共用下载候选规划，仅解析 URL。无可用候选时返回非零，媒体编码和完整性尚未验证 |
 
-> 完整参数说明可随时运行 `neiro download --help` 查看（clap 自动生成的帮助与实际二进制严格一致）。
+> 完整参数说明可随时运行 `neiro download --help` 查看（clap 自动生成的帮助由 clap 根据参数定义生成）。
 
 ### 配置文件与环境变量
 
@@ -211,7 +214,7 @@ neiro init-config --path ./my-config.toml
 ```
 
 - 默认配置路径：`~/.config/neiro/config.toml`（`--config` 可指定其它路径）。
-- 会话文件路径：`~/.neiro/session.json`，可用环境变量 `NEIRO_SESSION_FILE` 或全局参数 `--session-file` 覆盖。权限固定为 `0600`（父目录 `0700`）。
+- 会话文件路径：`~/.neiro/session.json`，可用环境变量 `NEIRO_SESSION_FILE` 或全局参数 `--session-file` 覆盖。Unix 下新写入的会话文件采用私有权限，新建的会话目录使用 `0700`，已有父目录权限保持原样。
 - 代理：全局参数 `--proxy http://127.0.0.1:7890`（支持 HTTP / SOCKS5，由 reqwest 处理）。
 - 服务地址覆盖：`--endpoint gateway=https://your-mirror.example`（可多次；`SERVICE` 取值：`gateway`、`login`、`qr_login`、`user_service`、`lyrics`、`vip`、`cover`）。
 
@@ -266,7 +269,7 @@ neiro --platform lite tui --nerd-font off
 | `u` / `U` | TUI 内扫码登录 / 退出当前平台登录（需确认） |
 | `r` | 刷新账号会员信息、当前曲目权益/歌词/封面或登录二维码 |
 | `x` / `X`（队列视图） | 取消当前活动任务或移除已结束任务 / 取消全部活动任务或清理已结束（需确认） |
-| `Enter`（队列选中项） | 重新打开该任务的导出参数设置 |
+| `Enter`（队列选中项） | 以队列选中曲目新建导出任务 |
 | `m` | 开关鼠标捕获（默认关，方便终端直接选中复制；开启后可点击列表行/标签与滚轮） |
 | `?` | 打开键盘快捷键帮助弹窗 |
 | `q` / `Ctrl+C` | 退出程序（有活动下载任务时弹出确认框，按 `y`/`Enter` 确认，`Esc`/`n` 取消） |
@@ -278,54 +281,17 @@ neiro --platform lite tui --nerd-font off
 
 ---
 
-## 4. 安全与合规机制（重要）
+## 4. 导出与会话行为
 
-1. **反试听片段机制**：
-   - 所有取链请求固定 `IsFreePart=0`；
-   - 接口返回 `hash_offset` 非空即视为试听片段并拒绝；
-   - 预期时长 ≥90 秒的歌曲，下载后实测时长短于预期 80% 会被判定为“疑似试听片段”拦截删除。
-2. **反假无损与反静默降档**：
-   - 源为有损编码时，请求 `flac` 导出会直接报 `FakeLossless`；请求无损音质却拿到有损资源报 `QualityDowngrade`；请求 `320` 实测 MP3 码率低于 200kbps 同样拒绝；
-   - 导出 `.flac` 后再次用 `ffprobe` 检查编码，非 `flac` 立即删除；
-   - 指定具体音质时默认不偷偷降到低音质，只有显式 `--fallback` 才回退且打印告警。
-3. **不错配歌词**：歌词按时长（≤8s 容差）、歌名、歌手打分，下载后还要核对 LRC 头 `[ti:]` 与 `[ar:]`，不确定宁可不内嵌也不写错词。歌词/封面失败不会导致已下载音频失败。
-4. **风控与会员诚实边界**：
-   - 预检 `privilege != 0` 只代表上游标注了会员/付费权益，**不代表一定不能下载**；反过来预检通过也不保证服务端最终放行（以下载后实际编码/时长校验为准）。
-   - 遇到 `ssa-code` 响应头或 `error_code=20028` 时，程序报 `SsaRequired` 并建议**前往官方 App 完成安全验证**，绝不伪造滑块或设备行为指纹。
-   - **VIP / 超会音质（如 Hi-Res `high`、DSD `super`、`viper_*`）能否拿到，取决于你账号自身的会员权益与平台服务端判定**，工具不做任何越权解锁。
-5. **原子写入保护原文件**：开启 `--overwrite` 时，转码先写入 `.neiro-ff-*` 隐藏临时文件，全部成功且编码复核通过才原子替换目标文件；转码中途失败或按 `x` 取消只清理临时文件，原有同名好文件保持不变。
+- 下载阶段拒绝已标记的试听资源和 HTTP 部分响应。已知曲目时长时也会拒绝明显过短的音频。缺少参考时长时，常规模式会给出提示，严格模式会拒绝导出。
+- `best` 按 `best_chain` 顺序尝试各档，同档先尝试主编码。`--format flac` 只接受可识别为无损的源。DSD 转 PCM 或多声道下混会改变信号。
+- `{quality}` 取自输出文件的实测编码，`{track}` 仅在上游提供音轨号时有效。音频在临时文件验证并准备好后提交。默认导出使用不覆盖提交，`--overwrite` 可替换同名音频。
+- 歌词、封面和标签获取或写入失败会给出提示。辅助文件分别写入，覆盖导出时未生成的新附件会保留原有文件并给出提示。
+- `--endpoint` 会将相应请求交给自定义服务。请只使用可信端点，反馈问题时附上脱敏信息。[安全策略](SECURITY.md)
 
----
+## 5. 验证范围
 
-## 5. 测试与已知未验证项
-
-### 自动化测试（离线可重复）
-
-项目内置 **61 项自动化测试**与 11 张人工审阅的快照，全部通过本地 HTTP mock 与真实 `ffmpeg` 合成音频样本运行，不需要真实账号或外网：
-
-```bash
-cargo test --all-targets
-cargo clippy --all-targets --all-features -- -D warnings
-cargo fmt --all -- --check
-```
-
-- `tests/export_pipeline.rs`（12 项）：零二次转码字节一致、假无损/试听/`hash_offset`/低码率/降档拦截、备用 URL 回退、HTML 响应拦截、卡顿取消无残留、错词拦截、5.1 下混与 WebP 封面转 PNG。
-- `tests/cli_e2e.rs`（5 项）：真实二进制子进程跑搜索 JSON/签名、按索引/hash 下载、dry-run、双平台扫码登录隔离、`0600`/`0700` 权限、token 零泄露、覆盖写失败保留旧文件。
-- `tests/tui_render.rs`（7 项 + 11 快照）：宽/中/窄/极小尺寸渲染、Nerd Off 无私用区扫描、Esc 优先级、弹窗草稿、鼠标命中、防抖。
-- `tests/tui_pty.rs`（2 项，**真实 PTY**）：使用 `portable-pty` 在真实伪终端中运行编译好的二进制，验证中文括号粘贴搜索 → 歌词预览 → 权益/封面切换 → 入队下载落盘并校验标签 → `SIGWINCH` 缩放 → `q` 退出，以及 `--nerd-font off` 扫码弹窗 + 外部 `SIGTERM` 退出；两者均验证 alternate screen / 括号粘贴 / 光标恢复序列与 `stty` 终端属性恢复。
-
-### 已知未在线验证清单（请务必知悉）
-
-- **本开发沙箱无法直连酷狗线上服务器**：实测匿名 `GET https://gateway.kugou.com/v2/search/song` 返回“无法建立连接”。所有功能验证均基于开源协议调研 + 本地 mock 接口与真实媒体编码完成。
-- 以下链路尚未在真实联网账号下实测：
-  - 真实官方 App 扫码后获取线上 token、查询线上联合会员权益；
-  - 真实 VIP/超会账号下 `Auth` 播放授权链（`/tracker/v5/url`）与各档 VIP 音质（`flac`/`high`/`super`/`viper_*`）的实际取链成功率；
-  - 线上真实 KRC 歌词样本与 CDN 防盗链封面的兼容性。
-- 建议首次在联网机器使用时，先执行 `neiro --platform lite login` 登录你自己的账号，再用 `search` 与 `download --dry-run` 做只读验证，确认无误后再正式下载。
-
-详细协议分析与测试记录见 [`docs/RESEARCH.md`](docs/RESEARCH.md)；第三方项目参考边界见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
-
----
+运行 `cargo test --locked --all-targets` 可执行配置、会话、下载导出、CLI、布局和 PTY 测试。模拟服务监听本地回环地址，媒体夹具由测试生成。通过记录见 CI 对应提交。真实账号扫码、会员取链和线上歌词与封面服务仍需独立联调。参数来源与边界见 [协议笔记](docs/RESEARCH.md)。
 
 ## 项目结构
 
@@ -359,9 +325,6 @@ tests/              # common(mock) + export_pipeline + cli_e2e + tui_render + tu
 
 本项目代码与原创文档采用 **MIT + No Capture License（MITNC-1.1）**（全文见根目录 [`LICENSE`](LICENSE)，自定义 SPDX 标识 `LicenseRef-MITNC-1.1`）。
 
->关于协议：选用MITNC主要只是凑热闹•ᴗ•
->1.1 不再点名特定公司，改为按“受控集团的行为”判定排除方，并设有 30 天公开可验证改正后的权利恢复机制。
-
 要点说明：
 - **授权对象**：除该许可证定义的“排除方”外，任何个人、团队或公司均可按 MIT 式条款自由使用、复制、修改、合并、发布、分发、再许可乃至商业使用。排除方指在公开第三方作品上训练、后训练或委托训练通用/基础模型，并实施“不对称研究限制”或“不对称 VIP 门槛”的受控集团，以及为其行事的员工/承包商和仅在该范围内提供托管、分发、评测数据的中介。
 - **权利流向下游**：任何副本、覆盖产物（含数据集、合成训练语料、评测基准、微调权重）、衍生作品或再许可都必须保留版权与许可声明、完整许可文本、SPDX 标识及作者关联的权利标识，并继续附带排除条款（详见 `LICENSE` 第 1、2 节）。
@@ -369,5 +332,3 @@ tests/              # common(mock) + export_pipeline + cli_e2e + tui_render + tu
 - **第三方权利不变**：本许可证仅适用于本项目拥有版权的原创代码与文档；`Cargo.lock` 中的第三方 Rust crate 以及外部 `ffmpeg`/`ffprobe` 仍遵循其各自原有许可证（详见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)），不受本许可证排除条款影响。
 
 第三方参考与依赖声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，安全策略见 [SECURITY.md](SECURITY.md)，贡献指南见 [CONTRIBUTING.md](CONTRIBUTING.md)。
-
-Just For Fun！感谢看到这里喵！

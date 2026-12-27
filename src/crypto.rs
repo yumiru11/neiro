@@ -102,16 +102,6 @@ pub fn sign_track_key(hash: &str, key_salt: &str, appid: u32, mid: &str, userid:
     ])
 }
 
-/// KMR `sign` 参数：MD5(appid + android_salt + clientver + data)。
-pub fn sign_params_key(appid: u32, salt: &str, clientver: u32, data: &str) -> String {
-    md5_parts(&[
-        appid.to_string().as_bytes(),
-        salt.as_bytes(),
-        clientver.to_string().as_bytes(),
-        data.as_bytes(),
-    ])
-}
-
 /// 官方 `mid`：MD5(guid) 的 128 位整数十进制表示（等价于 hex 字符串转大整数）。
 pub fn mid_from_guid(guid: &str) -> String {
     let hex_digest = md5_hex(guid.as_bytes());
@@ -314,11 +304,15 @@ pub fn decode_krc_payload(raw: &[u8]) -> Result<String> {
     for (i, b) in raw[4..].iter().enumerate() {
         xored.push(b ^ KRC_KEY[i % KRC_KEY.len()]);
     }
-    let mut decoder = ZlibDecoder::new(&xored[..]);
+    const MAX_LYRICS: usize = 2 * 1024 * 1024;
+    let mut decoder = ZlibDecoder::new(&xored[..]).take((MAX_LYRICS + 1) as u64);
     let mut out = String::new();
     decoder
         .read_to_string(&mut out)
         .map_err(|e| Error::Crypto(format!("KRC zlib 解压失败：{e}")))?;
+    if out.len() > MAX_LYRICS {
+        return Err(Error::Verification("KRC 解压内容超过 2 MiB".into()));
+    }
     Ok(out)
 }
 
@@ -392,7 +386,7 @@ mod tests {
     }
 
     #[test]
-    fn rsa_raw_left_pads_and_pkcs1_decryptable_shape() {
+    fn rsa_ciphertext_encoding_has_expected_length_and_case() {
         let raw = rsa_raw_hex(crate::platform::STANDARD_RSA_PEM, b"{\"a\":1}").unwrap();
         assert_eq!(raw.len(), 256);
         assert!(

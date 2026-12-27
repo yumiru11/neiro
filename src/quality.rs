@@ -227,12 +227,16 @@ pub fn parse_account_vip(payload_data: &Value, logged_in: bool) -> AccountVipSta
     }
 }
 
-pub fn vip_request_body() -> Value {
-    json!({
-        "busi_type": "concept",
-        "opt_product_types": "dvip,qvip",
-        "product_type": "svip",
-    })
+pub(crate) fn normalize_bitrate(value: u32) -> u32 {
+    if value < 1000 { value * 1000 } else { value }
+}
+
+pub fn format_bitrate(bps: u32) -> String {
+    if bps == 0 {
+        "-".into()
+    } else {
+        format!("{}kbps", bps / 1000)
+    }
 }
 
 /// 上游 `privilege` 请求参数 body（resource 中不带 `album_audio_id`，避免上游省略部分音质条目）。
@@ -373,7 +377,7 @@ pub fn parse_privilege(
                 }
             };
 
-            let exists = entry.is_some() || !hash.is_empty();
+            let exists = !hash.is_empty() || alt_hash.is_some();
             let privilege = entry.map(|e| loose_i64(e.get("privilege"))).unwrap_or(-1);
             let status = entry.map(|e| loose_i64(e.get("status"))).unwrap_or(0);
             let pay_type = entry.map(|e| loose_i64(e.get("pay_type"))).unwrap_or(-1);
@@ -383,6 +387,7 @@ pub fn parse_privilege(
             let bitrate = info
                 .map(|i| loose_u64(i.get("bitrate")) as u32)
                 .filter(|b| *b > 0)
+                .map(normalize_bitrate)
                 .unwrap_or_else(|| song.bitrate_hint.get(q.as_param()).copied().unwrap_or(0));
             let filesize = info
                 .map(|i| loose_u64(i.get("filesize")))
@@ -479,7 +484,7 @@ pub fn candidate_qualities(selection: QualitySelection, cfg: &AppConfig) -> Vec<
                 if !lower.contains(&Quality::K320) && q.rank() > Quality::K320.rank() {
                     lower.push(Quality::K320);
                 }
-                if !lower.contains(&Quality::K128) {
+                if q != Quality::K128 && !lower.contains(&Quality::K128) {
                     lower.push(Quality::K128);
                 }
                 lower.sort_by_key(|x| std::cmp::Reverse(x.rank()));

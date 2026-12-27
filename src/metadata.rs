@@ -1,6 +1,6 @@
 //! 封面图片校验/格式归一化、封面拉取与音频标签写入（`lofty`）。
 //!
-//! - MP3 写 ID3v2.3：`TIT2/TPE1/TPE2/TALB/TDRC(TRACK)/TRCK`、`APIC` 封面、`USLT` 歌词、
+//! - MP3 写 ID3v2.3：`TIT2/TPE1/TALB/TDRC/TRCK`、`APIC` 封面、`USLT` 歌词、
 //!   自定义 `TXXX`（`KUGOU_HASH`、`AUDIO_QUALITY`），写入时使用 `remove_others(true)` 清理旧冲突标签；
 //! - FLAC/OGG 写 Vorbis Comment：`TITLE/ARTIST/ALBUM/DATE/TRACKNUMBER/LYRICS/KUGOU_HASH/AUDIO_QUALITY`
 //!   与标准 Picture block（type=3 front cover）；
@@ -56,44 +56,46 @@ impl CoverData {
 
 /// 校验图片内容并归一化为 JPEG/PNG（WebP 等转为 PNG 以便所有标签器/播放器识别）。
 pub fn validate_cover(raw: &[u8]) -> Result<CoverData> {
-    if raw.len() < 64 {
-        return Err(Error::Tag("封面数据过小，非有效图片".into()));
+    if raw.len() > 12 * 1024 * 1024 {
+        return Err(Error::Tag("封面超过 12 MiB".into()));
     }
-    let is_jpeg = raw.starts_with(&[0xFF, 0xD8, 0xFF]);
-    let is_png = raw.starts_with(b"\x89PNG\r\n\x1a\n");
-    if is_jpeg || is_png {
-        let reader = image::ImageReader::new(Cursor::new(raw))
+    let reader = || {
+        image::ImageReader::new(Cursor::new(raw))
             .with_guessed_format()
-            .map_err(|e| Error::Tag(format!("封面格式识别失败：{e}")))?;
-        let (w, h) = reader
-            .into_dimensions()
-            .map_err(|e| Error::Tag(format!("封面尺寸解析失败：{e}")))?;
-        if w == 0 || h == 0 || w > 16384 || h > 16384 {
-            return Err(Error::Tag(format!("封面尺寸异常：{w}×{h}")));
-        }
-        return Ok(CoverData {
-            bytes: raw.to_vec(),
-            mime: if is_png { "image/png" } else { "image/jpeg" },
-            width: w,
-            height: h,
-        });
+            .map_err(|e| Error::Tag(format!("无法识别封面格式：{e}")))
+    };
+    let format = reader()?.format();
+    let (width, height) = reader()?
+        .into_dimensions()
+        .map_err(|e| Error::Tag(format!("无法读取封面尺寸：{e}")))?;
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 4_000_000 {
+        return Err(Error::Tag(format!("封面尺寸不受支持：{width}×{height}")));
     }
-
-    // WebP 等非 JPEG/PNG 格式解码后转 PNG
-    let img = image::load_from_memory(raw)
-        .map_err(|e| Error::Tag(format!("封面不是可识别的 JPEG/PNG/WebP 图片：{e}")))?;
-    let (w, h) = (
-        image::GenericImageView::width(&img),
-        image::GenericImageView::height(&img),
-    );
-    let mut out = Cursor::new(Vec::new());
-    img.write_to(&mut out, ImageFormat::Png)
-        .map_err(|e| Error::Tag(format!("封面转 PNG 失败：{e}")))?;
+    let mut decoder = reader()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    decoder.limits(limits);
+    let decoded = decoder
+        .decode()
+        .map_err(|e| Error::Tag(format!("封面解码失败：{e}")))?;
+    let (bytes, mime) = match format {
+        Some(ImageFormat::Jpeg) => (raw.to_vec(), "image/jpeg"),
+        Some(ImageFormat::Png) => (raw.to_vec(), "image/png"),
+        _ => {
+            let mut output = Cursor::new(Vec::new());
+            decoded
+                .write_to(&mut output, ImageFormat::Png)
+                .map_err(|e| Error::Tag(format!("封面转 PNG 失败：{e}")))?;
+            (output.into_inner(), "image/png")
+        }
+    };
     Ok(CoverData {
-        bytes: out.into_inner(),
-        mime: "image/png",
-        width: w,
-        height: h,
+        bytes,
+        mime,
+        width,
+        height,
     })
 }
 
@@ -136,36 +138,50 @@ mod tests {
 
 /// 按封面 hint -> 独立封面接口 -> 大图尺寸依次尝试下载并校验。
 pub async fn fetch_cover_best(client: &KugouClient, song: &Song) -> Result<CoverData> {
-    let mut urls = Vec::new();
-    if let Some(hint) = song.cover_url.as_deref() {
-        urls.extend(expand_cover_template(hint));
-    }
-    if let Ok(extra) = client
-        .cover_image_urls(&song.hash, song.album_id, song.album_audio_id)
-        .await
-    {
-        for u in extra {
-            for expanded in expand_cover_template(&u) {
-                if !urls.contains(&expanded) {
-                    urls.push(expanded);
+    let mut seen = std::collections::HashSet::new();
+    let mut last_error = None;
+    let hinted_urls = song
+        .cover_url
+        .as_deref()
+        .map(expand_cover_template)
+        .unwrap_or_default();
+    for phase in 0..2 {
+        let urls = if phase == 0 {
+            hinted_urls.clone()
+        } else {
+            match client
+                .cover_image_urls(&song.hash, song.album_id, song.album_audio_id)
+                .await
+            {
+                Ok(urls) => urls.iter().flat_map(|u| expand_cover_template(u)).collect(),
+                Err(e) => {
+                    last_error = Some(e);
+                    break;
                 }
+            }
+        };
+        for url in urls {
+            if seen.len() == 6 {
+                break;
+            }
+            if !seen.insert(url.clone()) {
+                continue;
+            }
+            let bytes = match client.download_cover_bytes(&url).await {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    last_error = Some(e);
+                    continue;
+                }
+            };
+            match tokio::task::spawn_blocking(move || validate_cover(&bytes)).await {
+                Ok(Ok(cover)) => return Ok(cover),
+                Ok(Err(e)) => last_error = Some(e),
+                Err(_) => return Err(Error::Tag("封面解码任务异常".into())),
             }
         }
     }
-    if urls.is_empty() {
-        return Err(Error::Tag("没有可用的封面 URL".into()));
-    }
-    let mut last_err: Option<Error> = None;
-    for u in urls.iter().take(6) {
-        match client.download_cover_bytes(u).await {
-            Ok(bytes) => match validate_cover(&bytes) {
-                Ok(c) => return Ok(c),
-                Err(e) => last_err = Some(e),
-            },
-            Err(e) => last_err = Some(e),
-        }
-    }
-    Err(last_err.unwrap_or_else(|| Error::Tag("所有封面候选下载失败".into())))
+    Err(last_error.unwrap_or_else(|| Error::Tag("没有可用的封面 URL".into())))
 }
 
 #[derive(Debug, Clone)]
@@ -221,7 +237,6 @@ pub fn write_tags(
             }
             if !meta.artist.is_empty() {
                 tag.insert(id3_text("TPE1", &meta.artist));
-                tag.insert(id3_text("TPE2", &meta.artist));
             }
             if !meta.album.is_empty() {
                 tag.insert(id3_text("TALB", &meta.album));

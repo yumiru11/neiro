@@ -1,203 +1,210 @@
-//! 后台任务运行时：搜索、防抖预览（权益/歌词/封面）、扫码登录、账号会员查询与并发下载。
-//!
-//! 所有结果通过 `mpsc::UnboundedSender<AppEvent>` 非阻塞发回主循环，绝不阻塞 UI 渲染线程。
+//! TUI 后台任务及完成事件。
 
-use crate::api::{KugouClient, QrEvent};
-use crate::downloader::{JobOverrides, TaskLimiter, download_one};
+use crate::api::KugouClient;
+use crate::downloader::{DownloadEvent, JobOverrides, TaskLimiter, download_one};
 use crate::error::{Error, Result};
 use crate::lyric::fetch_lyrics_for_song;
 use crate::metadata::{CoverData, fetch_cover_best};
 use crate::model::Song;
 use crate::tui::state::{AppEvent, RgbPreview};
+use futures_util::FutureExt;
 use image::imageops::FilterType;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Semaphore;
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::Sender;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-#[derive(Clone)]
 pub struct WorkerContext {
-    pub client: Arc<KugouClient>,
-    pub tx: UnboundedSender<AppEvent>,
-    api_sem: Arc<Semaphore>,
+    pub tasks: JoinSet<()>,
+    client: Arc<KugouClient>,
+    tx: Sender<AppEvent>,
     limiter: Arc<TaskLimiter>,
+    search: CancellationToken,
+    preview: CancellationToken,
+    account: CancellationToken,
 }
 
 impl WorkerContext {
-    pub fn new(
-        client: Arc<KugouClient>,
-        tx: UnboundedSender<AppEvent>,
-        concurrency: usize,
-    ) -> Self {
-        let limiter = Arc::new(TaskLimiter::new(concurrency));
+    pub fn new(client: Arc<KugouClient>, tx: Sender<AppEvent>, concurrency: usize) -> Self {
         Self {
+            tasks: JoinSet::new(),
             client,
             tx,
-            api_sem: Arc::new(Semaphore::new(5)),
-            limiter,
+            limiter: Arc::new(TaskLimiter::new(concurrency)),
+            search: CancellationToken::new(),
+            preview: CancellationToken::new(),
+            account: CancellationToken::new(),
         }
     }
 
-    pub fn spawn_search(&self, id: u64, query: String, page: u32) {
+    pub fn cancel_requests(&self) {
+        self.search.cancel();
+        self.preview.cancel();
+        self.account.cancel();
+    }
+
+    pub fn spawn_search(&mut self, id: u64, query: String, page: u32) {
+        self.search.cancel();
+        self.search = CancellationToken::new();
+        let cancel = self.search.clone();
         let client = self.client.clone();
         let tx = self.tx.clone();
-        let sem = self.api_sem.clone();
-        tokio::spawn(async move {
-            let result = async {
-                let _permit = sem
-                    .acquire_owned()
-                    .await
-                    .map_err(|_| "任务调度器已关闭".to_string())?;
-                client
-                    .search(&query, page, 30)
-                    .await
-                    .map_err(|e| e.to_string())
-            }
-            .await;
-            let _ = tx.send(AppEvent::SearchResult {
-                id,
-                query,
-                page,
-                result,
-            });
+        self.tasks.spawn(async move {
+            let result = tokio::select! {
+                _ = cancel.cancelled() => return,
+                result = client.search(&query, page, 30) => result.map_err(|e| e.to_string()),
+            };
+            let _ = tx
+                .send(AppEvent::SearchResult {
+                    id,
+                    query,
+                    page,
+                    result,
+                })
+                .await;
         });
     }
 
-    pub fn spawn_preview(&self, key: String, song: Song, epoch: u64) {
-        // 1) 音质权益
-        {
-            let client = self.client.clone();
-            let tx = self.tx.clone();
-            let sem = self.api_sem.clone();
-            let song = song.clone();
-            let key = key.clone();
-            tokio::spawn(async move {
+    pub fn spawn_preview(&mut self, key: String, song: Song, epoch: u64) {
+        self.preview.cancel();
+        self.preview = CancellationToken::new();
+        let cancel = self.preview.clone();
+        let client = self.client.clone();
+        let tx = self.tx.clone();
+        self.tasks.spawn(async move {
+            let privilege = async {
+                let result = client
+                    .privilege(&song, None)
+                    .await
+                    .map_err(|e| e.to_string());
+                let _ = tx
+                    .send(AppEvent::PrivilegeLoaded {
+                        key: key.clone(),
+                        epoch,
+                        result,
+                    })
+                    .await;
+            };
+            let lyrics = async {
+                let result = fetch_lyrics_for_song(&client, &song, false)
+                    .await
+                    .map_err(|e| e.to_string());
+                let _ = tx
+                    .send(AppEvent::LyricsLoaded {
+                        key: key.clone(),
+                        epoch,
+                        result,
+                    })
+                    .await;
+            };
+            let cover = async {
                 let result = async {
-                    let _permit = sem
-                        .acquire_owned()
-                        .await
-                        .map_err(|_| "预览调度器已关闭".to_string())?;
-                    client
-                        .privilege(&song, None)
-                        .await
-                        .map_err(|e| e.to_string())
-                }
-                .await;
-                let _ = tx.send(AppEvent::PrivilegeLoaded { key, epoch, result });
-            });
-        }
-        // 2) 歌词（严格选优与时长/版本身份校验）
-        {
-            let client = self.client.clone();
-            let tx = self.tx.clone();
-            let sem = self.api_sem.clone();
-            let song = song.clone();
-            let key = key.clone();
-            tokio::spawn(async move {
-                let result = async {
-                    let _permit = sem
-                        .acquire_owned()
-                        .await
-                        .map_err(|_| "预览调度器已关闭".to_string())?;
-                    fetch_lyrics_for_song(&client, &song, false)
-                        .await
-                        .map_err(|e| e.to_string())
-                }
-                .await;
-                let _ = tx.send(AppEvent::LyricsLoaded { key, epoch, result });
-            });
-        }
-        // 3) 封面（解码并预缩放为半块像素矩阵）
-        {
-            let client = self.client.clone();
-            let tx = self.tx.clone();
-            let sem = self.api_sem.clone();
-            tokio::spawn(async move {
-                let result = async {
-                    let _permit = sem
-                        .acquire_owned()
-                        .await
-                        .map_err(|_| "预览调度器已关闭".to_string())?;
-                    let cover = fetch_cover_best(&client, &song)
-                        .await
-                        .map_err(|e| e.to_string())?;
+                    let cover = fetch_cover_best(&client, &song).await?;
                     tokio::task::spawn_blocking(move || cover_data_to_rgb_preview(&cover, 32, 52))
                         .await
-                        .map_err(|e| format!("封面缩放任务异常：{e}"))?
-                        .map_err(|e| e.to_string())
+                        .map_err(|e| Error::Tag(format!("封面缩放任务异常：{e}")))?
                 }
-                .await;
-                let _ = tx.send(AppEvent::CoverLoaded { key, epoch, result });
-            });
-        }
+                .await
+                .map_err(|e| e.to_string());
+                let _ = tx
+                    .send(AppEvent::CoverLoaded {
+                        key: key.clone(),
+                        epoch,
+                        result,
+                    })
+                    .await;
+            };
+            tokio::select! {
+                _ = cancel.cancelled() => {}
+                _ = async { tokio::join!(privilege, lyrics, cover); } => {}
+            }
+        });
     }
 
-    pub fn spawn_account_refresh(&self) {
+    pub fn spawn_account_refresh(&mut self, id: u64) {
+        self.account.cancel();
+        self.account = CancellationToken::new();
+        let cancel = self.account.clone();
         let client = self.client.clone();
         let tx = self.tx.clone();
-        tokio::spawn(async move {
-            let result = async {
+        self.tasks.spawn(async move {
+            let work = async {
                 let sess = client
                     .session
-                    .snapshot(client.platform())
+                    .existing(client.platform())
                     .map_err(|e| e.to_string())?;
-                let logged_in = sess.is_logged_in();
-                let vip = client.union_vip().await.map_err(|e| e.to_string())?;
-                Ok((logged_in, sess.userid, vip))
-            }
-            .await;
-            let _ = tx.send(AppEvent::AccountLoaded { result });
+                let logged_in = sess.as_ref().is_some_and(|s| s.is_logged_in());
+                let userid = sess.map_or(0, |s| s.userid);
+                let vip = if logged_in {
+                    client.union_vip().await.map_err(|e| e.to_string())?
+                } else {
+                    crate::model::AccountVipStatus::default()
+                };
+                Ok((logged_in, userid, vip))
+            };
+            let result = tokio::select! {
+                _ = cancel.cancelled() => return,
+                result = work => result,
+            };
+            let _ = tx.send(AppEvent::AccountLoaded { id, result }).await;
         });
     }
 
-    pub fn spawn_logout(&self) {
-        let client = self.client.clone();
-        tokio::spawn(async move {
-            let _ = client.session.clear_platform(client.platform());
-        });
-    }
-
-    pub fn spawn_login(&self, cancel: CancellationToken) {
+    pub fn spawn_logout(&mut self, id: u64) {
+        self.account.cancel();
         let client = self.client.clone();
         let tx = self.tx.clone();
-        tokio::spawn(async move {
-            let tx_cb = tx.clone();
-            let fut = client.login_qr(Duration::from_secs(180), move |ev: QrEvent| {
-                let _ = tx_cb.send(AppEvent::QrEvent(ev));
+        self.tasks.spawn(async move {
+            let result = tokio::task::spawn_blocking(move || {
+                client.session.clear_platform(client.platform())
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|res| res.map(|_| ()).map_err(|e| e.to_string()));
+            let _ = tx.send(AppEvent::LogoutFinished { id, result }).await;
+        });
+    }
+
+    pub fn spawn_login(&mut self, id: u64, cancel: CancellationToken) {
+        self.account.cancel();
+        let client = self.client.clone();
+        let tx = self.tx.clone();
+        self.tasks.spawn(async move {
+            let (qr_tx, mut qr_rx) = tokio::sync::mpsc::unbounded_channel();
+            let login = client.login_qr(Duration::from_secs(180), move |event| {
+                let _ = qr_tx.send(event);
             });
-            tokio::select! {
-                _ = cancel.cancelled() => {
-                    let _ = tx.send(AppEvent::LoginFinished {
-                        result: Err("已取消扫码登录".into()),
-                        cancelled: true,
-                    });
-                }
-                res = fut => {
-                    match res {
-                        Ok(sess) => {
-                            let vip = client.union_vip().await.ok();
-                            let cancelled = cancel.is_cancelled();
-                            let _ = tx.send(AppEvent::LoginFinished {
-                                result: if cancelled { Err("已取消扫码登录".into()) } else { Ok((sess, vip)) },
-                                cancelled,
-                            });
-                        }
-                        Err(e) => {
-                            let cancelled = cancel.is_cancelled();
-                            let _ = tx.send(AppEvent::LoginFinished {
-                                result: Err(e.to_string()),
-                                cancelled,
-                            });
+            tokio::pin!(login);
+            let result = loop {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break Err(Error::Cancelled),
+                    result = &mut login => break result,
+                    Some(event) = qr_rx.recv() => {
+                        if tx.send(AppEvent::QrEvent { id, event }).await.is_err() {
+                            return;
                         }
                     }
                 }
-            }
+            };
+            let cancelled = matches!(result, Err(Error::Cancelled));
+            let result = result
+                .map(|session| (session, None))
+                .map_err(|e| e.to_string());
+            let _ = tx
+                .send(AppEvent::LoginFinished {
+                    id,
+                    result,
+                    cancelled,
+                })
+                .await;
         });
     }
 
     pub fn spawn_download(
-        &self,
+        &mut self,
         task_id: u64,
         song: Song,
         ov: JobOverrides,
@@ -206,50 +213,37 @@ impl WorkerContext {
         let client = self.client.clone();
         let tx = self.tx.clone();
         let limiter = self.limiter.clone();
-        tokio::spawn(async move {
-            // 等待并发额度时也可被取消，避免取消排队任务后仍进入下载。
-            let permit = tokio::select! {
-                _ = cancel.cancelled() => None,
-                p = limiter.acquire_owned() => Some(p),
+        self.tasks.spawn(async move {
+            let work = async {
+                let _permit = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(Error::Cancelled),
+                    permit = limiter.acquire_owned() => permit,
+                };
+                let cb = {
+                    let tx = tx.clone();
+                    move |event: DownloadEvent| {
+                        let _ = tx.try_send(AppEvent::DownloadProgress { task_id, event });
+                    }
+                };
+                download_one(&client, &song, &ov, &cb, &cancel).await
             };
-            let Some(_permit) = permit else {
-                let _ = tx.send(AppEvent::DownloadFinished {
+            let result = AssertUnwindSafe(work)
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|_| Err(Error::Verification("下载任务异常退出".into())));
+            let cancelled = matches!(result, Err(Error::Cancelled));
+            let _ = tx
+                .send(AppEvent::DownloadFinished {
                     task_id,
-                    result: Err("已取消".into()),
-                    cancelled: true,
-                });
-                return;
-            };
-            if cancel.is_cancelled() {
-                let _ = tx.send(AppEvent::DownloadFinished {
-                    task_id,
-                    result: Err("已取消".into()),
-                    cancelled: true,
-                });
-                return;
-            }
-
-            let tx_cb = tx.clone();
-            let cb = move |ev| {
-                let _ = tx_cb.send(AppEvent::DownloadProgress { task_id, event: ev });
-            };
-            let res = download_one(&client, &song, &ov, &cb, &cancel).await;
-            let cancelled = cancel.is_cancelled() || matches!(res, Err(Error::Cancelled));
-            let mapped = if cancelled {
-                Err("已取消".to_string())
-            } else {
-                res.map_err(|e| e.to_string())
-            };
-            let _ = tx.send(AppEvent::DownloadFinished {
-                task_id,
-                result: mapped,
-                cancelled,
-            });
+                    result: result.map_err(|e| e.to_string()),
+                    cancelled,
+                })
+                .await;
         });
     }
 }
 
-/// 将已验证的封面图片等比缩放为终端半块像素矩阵（每个像素视觉上接近正方形）。
 pub fn cover_data_to_rgb_preview(
     cover: &CoverData,
     max_cols: u16,
@@ -258,14 +252,10 @@ pub fn cover_data_to_rgb_preview(
     let img = image::load_from_memory(&cover.bytes)
         .map_err(|e| Error::Tag(format!("封面解码失败：{e}")))?;
     let (ow, oh) = (img.width().max(1), img.height().max(1));
-    let mut cols = max_cols.max(2) as u32;
-    let mut rows = ((cols as f64) * (oh as f64) / (ow as f64)).round().max(1.0) as u32;
-    if rows > max_px_rows.max(2) as u32 {
-        rows = max_px_rows.max(2) as u32;
-        cols = ((rows as f64) * (ow as f64) / (oh as f64))
-            .round()
-            .clamp(1.0, max_cols.max(2) as f64) as u32;
-    }
+    let scale = (f64::from(max_cols.max(1)) / f64::from(ow))
+        .min(f64::from(max_px_rows.max(1)) / f64::from(oh));
+    let cols = (f64::from(ow) * scale).round().max(1.0) as u32;
+    let rows = (f64::from(oh) * scale).round().max(1.0) as u32;
     let resized = img.resize_exact(cols, rows, FilterType::Triangle).to_rgb8();
     Ok(RgbPreview {
         cols: cols as u16,
@@ -282,30 +272,18 @@ mod tests {
 
     #[test]
     fn cover_preview_preserves_aspect_and_bounds() {
-        let mut buf = image::RgbImage::new(400, 200);
-        for y in 0..200 {
-            for x in 0..400 {
-                buf.put_pixel(x, y, image::Rgb([x as u8, y as u8, 128]));
-            }
-        }
+        let img = image::RgbImage::new(400, 200);
         let mut png = std::io::Cursor::new(Vec::new());
-        buf.write_to(&mut png, image::ImageFormat::Png).unwrap();
-        let bytes = png.into_inner();
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
         let cover = CoverData {
-            bytes,
+            bytes: png.into_inner(),
             mime: "image/png",
             width: 400,
             height: 200,
         };
         let preview = cover_data_to_rgb_preview(&cover, 30, 52).unwrap();
-        assert!(preview.cols <= 30);
-        assert!(preview.rows <= 52);
-        assert_eq!(
-            preview.rgb.len(),
-            preview.cols as usize * preview.rows as usize * 3
-        );
-        // 2:1 原图 -> 像素高度约为宽度的一半
-        assert!((preview.rows as f32 - preview.cols as f32 * 0.5).abs() <= 1.5);
+        assert_eq!((preview.cols, preview.rows), (30, 15));
+        assert_eq!(preview.rgb.len(), 30 * 15 * 3);
         assert_eq!((preview.orig_width, preview.orig_height), (400, 200));
     }
 }

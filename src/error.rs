@@ -1,4 +1,4 @@
-//! 统一错误类型。错误文本绝不携带 token、Cookie 或完整带签名 URL。
+//! 会话和请求错误只记录必要的状态与端点信息。
 
 use serde_json::Value;
 use std::io;
@@ -78,6 +78,15 @@ pub enum Error {
 }
 
 impl Error {
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::Cancelled => 130,
+            Self::AuthRequired(_) | Self::AuthExpired(_) => 2,
+            Self::SsaRequired(_) => 4,
+            _ => 1,
+        }
+    }
+
     pub fn io(path: impl Into<String>, source: io::Error) -> Self {
         Self::Io {
             path: path.into(),
@@ -132,35 +141,24 @@ pub fn safe_endpoint(url: &str) -> String {
                 u.path()
             )
         }
-        Err(_) => url.split(['?', '#']).next().unwrap_or(url).to_string(),
+        Err(_) => "<无效 URL>".into(),
     }
 }
 
-/// 提取安全的错误摘要：只读 error/msg/error_code/status 字段，绝不序列化 `data`（可能含 token）。
+/// 仅输出已识别的数字状态，避免记录上游可能回显凭据的文本。
 pub fn summarize_api_json(value: &Value) -> String {
-    let mut fields = Vec::new();
-    for key in ["error", "errmsg", "err_msg", "msg", "message", "tips"] {
-        if let Some(v) = value.get(key).and_then(Value::as_str) {
-            let v = v.trim();
-            if !v.is_empty() {
-                fields.push(format!("{key}={}", truncate_chars(v, 120)));
-            }
-        }
-    }
-    for key in ["status", "error_code", "errno", "code"] {
-        if let Some(v) = value.get(key)
-            && (v.is_number() || v.is_string())
-        {
-            fields.push(format!(
-                "{key}={}",
-                v.as_str()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| v.to_string())
-            ));
-        }
-    }
+    let fields = ["status", "error_code", "errno", "code"]
+        .into_iter()
+        .filter_map(|key| {
+            let field = value.get(key)?;
+            let code = field
+                .as_i64()
+                .or_else(|| field.as_str()?.trim().parse::<i64>().ok())?;
+            Some(format!("{key}={code}"))
+        })
+        .collect::<Vec<_>>();
     if fields.is_empty() {
-        "未识别的响应结构".to_string()
+        "无可用状态码".into()
     } else {
         fields.join(", ")
     }

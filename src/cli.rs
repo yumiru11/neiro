@@ -89,8 +89,8 @@ pub struct DownloadFlags {
     #[arg(long, value_name = "source|2")]
     pub channels: Option<String>,
 
-    /// 严格模式：指定音质不跨音质回退，并强制严格校验（无损请求拿到有损必失败）
-    #[arg(long)]
+    /// 禁用指定音质的跨档回退，并要求实测时长与已知曲目时长可比对
+    #[arg(long, conflicts_with = "fallback")]
     pub strict: bool,
 
     /// 允许指定音质取链失败后回退尝试更低音质档位（默认指定音质只试该音质）
@@ -100,6 +100,10 @@ pub struct DownloadFlags {
     /// 覆盖已存在的同名目标文件（默认不覆盖，自动追加 hash 后缀）
     #[arg(long)]
     pub overwrite: bool,
+
+    /// 禁止覆盖，优先于配置文件中的 overwrite=true
+    #[arg(long, conflicts_with = "overwrite")]
+    pub no_overwrite: bool,
 
     /// 下载输出目录
     #[arg(short = 'o', long)]
@@ -158,11 +162,14 @@ impl DownloadFlags {
             cfg.strict = true;
             cfg.fallback = false;
         }
-        if self.fallback && !self.strict {
+        if self.fallback {
+            cfg.strict = false;
             cfg.fallback = true;
         }
         if self.overwrite {
             cfg.overwrite = true;
+        } else if self.no_overwrite {
+            cfg.overwrite = false;
         }
         if let Some(d) = &self.output_dir {
             cfg.output_dir = d.clone();
@@ -184,7 +191,6 @@ impl DownloadFlags {
         }
         if self.save_cover {
             cfg.save_cover = true;
-            cfg.embed_cover = true;
         }
         if let Some(c) = self.concurrency {
             if !(1..=8).contains(&c) {
@@ -286,7 +292,7 @@ pub enum Command {
         #[arg(long)]
         limit: Option<u32>,
 
-        /// 只预检和解析直链（显示将导出的编码与 URL 主机），不下载文件
+        /// 只预检并显示线路、上游格式提示与主机，不下载文件
         #[arg(long)]
         dry_run: bool,
 
@@ -347,23 +353,51 @@ pub fn build_client(ctx: &CliContext) -> Result<Arc<KugouClient>> {
 
 pub async fn run_cli(cli: Cli) -> Result<i32> {
     let extra_flags = match &cli.command {
-        Some(Command::Tui { flags, .. }) => Some(flags.clone()),
+        Some(Command::Tui { flags, .. } | Command::Download { flags, .. }) => Some(flags),
         _ => None,
     };
-    let ctx = prepare_context(&cli.global, extra_flags.as_ref())?;
+    if let Some(Command::InitConfig { path, force }) = &cli.command {
+        let target = path
+            .clone()
+            .or_else(|| cli.global.config.clone())
+            .unwrap_or_else(crate::config::default_config_path);
+        AppConfig::default().save(&target, *force)?;
+        println!("已写入配置文件：{}", target.display());
+        return Ok(0);
+    }
+
+    if cli.command.is_none() && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
+    {
+        println!("当前非交互式终端，未启动 TUI。使用 neiro --help 查看子命令。");
+        return Ok(0);
+    }
+
+    let ctx = prepare_context(&cli.global, extra_flags)?;
+    if let Some(Command::Status {
+        offline: true,
+        json,
+    }) = &cli.command
+    {
+        return cmd_status(None, &ctx, *json).await;
+    }
+    if matches!(&cli.command, Some(Command::Logout)) {
+        let cleared = ctx.session.clear_platform(ctx.platform)?;
+        println!(
+            "{}",
+            if cleared {
+                "已退出当前平台登录。"
+            } else {
+                "当前平台本来就没有登录凭证。"
+            }
+        );
+        return Ok(0);
+    }
     let client = build_client(&ctx)?;
 
     match cli.command {
         None => {
-            if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-                crate::tui::run_tui(ctx.cfg.clone(), ctx.session_path.clone(), None).await?;
-                Ok(0)
-            } else {
-                println!(
-                    "当前非交互式终端，未启动 TUI。可用子命令：\n  neiro tui              在终端中启动 TUI\n  neiro search <关键词>   搜索\n  neiro login            扫码登录\n  neiro download <关键词> 下载导出\n使用 neiro --help 查看完整说明。"
-                );
-                Ok(0)
-            }
+            crate::tui::run_with_client(client, None).await?;
+            Ok(0)
         }
         Some(Command::Tui { query, .. }) => {
             let initial = if query.is_empty() {
@@ -371,7 +405,7 @@ pub async fn run_cli(cli: Cli) -> Result<i32> {
             } else {
                 Some(query.join(" "))
             };
-            crate::tui::run_tui(ctx.cfg.clone(), ctx.session_path.clone(), initial).await?;
+            crate::tui::run_with_client(client, initial).await?;
             Ok(0)
         }
         Some(Command::Login {
@@ -382,21 +416,9 @@ pub async fn run_cli(cli: Cli) -> Result<i32> {
             cmd_login(&client, timeout, qr_png.as_deref(), force).await?;
             Ok(0)
         }
-        Some(Command::Status { offline, json }) => cmd_status(&client, &ctx, offline, json).await,
-        Some(Command::Logout) => {
-            let cleared = ctx.session.clear_platform(ctx.platform)?;
-            if cleared {
-                println!(
-                    "已退出 {} 的登录（token/userid 已清除，设备指纹保留）。",
-                    ctx.platform.app_name()
-                );
-            } else {
-                println!(
-                    "当前平台（{}）本来就没有登录凭证。",
-                    ctx.platform.app_name()
-                );
-            }
-            Ok(0)
+        Some(Command::Status { json, .. }) => cmd_status(Some(&client), &ctx, json).await,
+        Some(Command::Logout | Command::InitConfig { .. }) => {
+            unreachable!("handled before client creation")
         }
         Some(Command::Search {
             keyword,
@@ -407,7 +429,7 @@ pub async fn run_cli(cli: Cli) -> Result<i32> {
         }) => {
             let mut songs = client.search(&keyword.join(" "), page, limit).await?;
             if kmr {
-                let _ = client.enrich_kmr(&mut songs).await;
+                client.enrich_kmr(&mut songs).await?;
             }
             if json {
                 println!(
@@ -459,7 +481,7 @@ pub async fn run_cli(cli: Cli) -> Result<i32> {
             all,
             limit,
             dry_run,
-            flags,
+            ..
         }) => {
             cmd_download(
                 &ctx,
@@ -472,21 +494,8 @@ pub async fn run_cli(cli: Cli) -> Result<i32> {
                     limit,
                     dry_run,
                 },
-                &flags,
             )
             .await
-        }
-        Some(Command::InitConfig { path, force }) => {
-            let target = path.unwrap_or_else(crate::config::default_config_path);
-            if target.exists() && !force {
-                return Err(Error::Config(format!(
-                    "配置文件 {} 已存在；如需覆盖请加 --force",
-                    target.display()
-                )));
-            }
-            ctx.cfg.save(&target)?;
-            println!("已写入配置文件：{}", target.display());
-            Ok(0)
         }
     }
 }
@@ -513,7 +522,6 @@ async fn cmd_login(
         client.platform().app_name()
     );
     let qr_png_owned = qr_png.map(PathBuf::from);
-    let mut saved_png = false;
     let timeout = Duration::from_secs(timeout_secs.max(10));
     let sess = client
         .login_qr(timeout, move |ev| match ev {
@@ -523,13 +531,12 @@ async fn cmd_login(
                     Ok(blocks) => println!("\n{blocks}"),
                     Err(e) => eprintln!("终端二维码渲染失败：{e}"),
                 }
-                if let Some(p) = qr_png_owned.as_deref()
-                    && save_qr_png(&url, p).is_ok()
-                {
-                    saved_png = true;
-                    println!("二维码 PNG 已保存到：{}", p.display());
+                if let Some(p) = qr_png_owned.as_deref() {
+                    match save_qr_png(&url, p) {
+                        Ok(()) => println!("二维码 PNG 已保存到：{}", p.display()),
+                        Err(e) => eprintln!("未保存二维码 PNG：{e}"),
+                    }
                 }
-                let _ = saved_png;
             }
             QrEvent::Status { message, .. } => {
                 println!("状态：{message}");
@@ -552,27 +559,24 @@ async fn cmd_login(
     Ok(())
 }
 
-async fn cmd_status(
-    client: &KugouClient,
-    ctx: &CliContext,
-    offline: bool,
-    json: bool,
-) -> Result<i32> {
-    let sess = client.session.snapshot(ctx.platform)?;
-    let membership = if offline || !sess.is_logged_in() {
-        None
-    } else {
-        client.union_vip().await.ok()
+async fn cmd_status(client: Option<&KugouClient>, ctx: &CliContext, json: bool) -> Result<i32> {
+    let sess = ctx.session.existing(ctx.platform)?;
+    let logged_in = sess.as_ref().is_some_and(|s| s.is_logged_in());
+    let userid = sess.as_ref().map_or(0, |s| s.userid);
+    let dfid_ready = sess.as_ref().is_some_and(|s| !s.dfid.is_empty());
+    let membership = match client {
+        Some(client) if logged_in => Some(client.union_vip().await?),
+        _ => None,
     };
     if json {
         let out = serde_json::json!({
             "platform": ctx.platform.as_str(),
             "appid": ctx.platform.appid(),
             "session_file": ctx.session_path,
-            "logged_in": sess.is_logged_in(),
-            "userid": sess.userid,
-            "dfid_ready": !sess.dfid.is_empty(),
-            "nickname": sess.nickname,
+            "logged_in": logged_in,
+            "userid": userid,
+            "dfid_ready": dfid_ready,
+            "nickname": sess.and_then(|s| s.nickname),
             "membership": membership.as_ref().map(|m| m.label()),
         });
         println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
@@ -589,18 +593,18 @@ async fn cmd_status(
     );
     println!(
         "登录状态     : {}",
-        if sess.is_logged_in() {
+        if logged_in {
             "已登录"
         } else {
             "未登录（可匿名搜索/下载免费资源）"
         }
     );
-    if sess.is_logged_in() {
-        println!("userid       : {}", sess.userid);
+    if logged_in {
+        println!("userid       : {userid}");
     }
     println!(
         "设备 dfid    : {}",
-        if sess.dfid.is_empty() {
+        if !dfid_ready {
             "未注册（匿名请求以 '-' 发送）"
         } else {
             "已获取并持久化"
@@ -608,8 +612,6 @@ async fn cmd_status(
     );
     if let Some(m) = &membership {
         println!("会员状态     : {}", m.label());
-    } else if sess.is_logged_in() && !offline {
-        println!("会员状态     : 查询会员接口失败（不阻塞下载，以实际取链为准）");
     }
     Ok(0)
 }
@@ -643,6 +645,12 @@ async fn fetch_song_by_hash(
     hash: &str,
     album_id: u64,
 ) -> Result<crate::model::Song> {
+    let hash = hash.trim();
+    if hash.len() != 32 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(Error::InvalidArgument(
+            "--hash 需要 32 位十六进制资源标识".into(),
+        ));
+    }
     let mut song = crate::model::Song {
         hash: hash.trim().to_string(),
         hashes: std::collections::BTreeMap::new(),
@@ -653,6 +661,7 @@ async fn fetch_song_by_hash(
         album_audio_id: 0,
         mix_song_id: 0,
         duration_ms: 0,
+        track_no: None,
         cover_url: None,
         privilege: None,
         sizes: Default::default(),
@@ -660,7 +669,7 @@ async fn fetch_song_by_hash(
     };
     song.hashes.insert("128".into(), hash.trim().to_string());
     // 通过权益接口补充 128 hash 对应的真实曲名/歌手/专辑信息
-    if let Ok(val) = client
+    let details = client
         .send_json(
             crate::api::ApiRequest::post(
                 crate::api::Service::Gateway,
@@ -679,12 +688,26 @@ async fn fetch_song_by_hash(
             })?
             .router("media.store.kugou.com"),
         )
-        .await
+        .await;
+    let details = match details {
+        Ok(details) => Some(details),
+        Err(e @ (Error::SsaRequired(_) | Error::AuthExpired(_))) => return Err(e),
+        Err(_) => None,
+    };
+    if let Some(val) = details
         && let Some(item) = val
             .get("data")
             .and_then(|v| v.as_array())
-            .and_then(|a| a.first())
+            .and_then(|items| {
+                items.iter().find(|item| {
+                    crate::model::loose_str(item.get("hash")).eq_ignore_ascii_case(hash)
+                })
+            })
     {
+        song.duration_ms = crate::model::loose_u64(item.get("duration_ms"));
+        song.track_no = u32::try_from(crate::model::loose_u64(item.get("track_no")))
+            .ok()
+            .filter(|n| *n != 0);
         let name = item
             .get("name")
             .map(|v| crate::model::loose_str(Some(v)))
@@ -778,7 +801,7 @@ fn print_privilege(
     println!("{}", "-".repeat(74));
     for it in items {
         let br = if it.bitrate > 0 {
-            format!("{}k", it.bitrate)
+            crate::quality::format_bitrate(it.bitrate)
         } else {
             "-".into()
         };
@@ -851,7 +874,6 @@ async fn cmd_download(
     ctx: &CliContext,
     client: &KugouClient,
     targets: DownloadTargets,
-    flags: &DownloadFlags,
 ) -> Result<i32> {
     let DownloadTargets {
         query,
@@ -868,8 +890,11 @@ async fn cmd_download(
                 "--hash 与关键词搜索下载不能同时使用".into(),
             ));
         }
+        let mut seen = std::collections::HashSet::new();
         for h in hashes {
-            songs.push(fetch_song_by_hash(client, &h, 0).await?);
+            if seen.insert(h.trim().to_ascii_lowercase()) {
+                songs.push(fetch_song_by_hash(client, &h, 0).await?);
+            }
         }
     } else {
         if query.is_empty() {
@@ -877,10 +902,21 @@ async fn cmd_download(
                 "请提供搜索关键词，或使用 --hash <HASH> 指定资源".into(),
             ));
         }
-        let indices = parse_indices(&index_spec)?;
+        let indices = if all {
+            vec![1]
+        } else {
+            parse_indices(&index_spec)?
+        };
         let max_idx = indices.iter().copied().max().unwrap_or(1);
-        let default_size = (max_idx.clamp(10, 50)) as u32;
-        let page_size = limit.unwrap_or(default_size).max(max_idx as u32).min(50);
+        if max_idx > 50 || limit.is_some_and(|limit| !(1..=50).contains(&limit)) {
+            return Err(Error::InvalidArgument(
+                "--index 与 --limit 必须在 1..=50 内".into(),
+            ));
+        }
+        if limit.is_some_and(|limit| max_idx > limit as usize) {
+            return Err(Error::InvalidArgument("--index 超出指定的 --limit".into()));
+        }
+        let page_size = limit.unwrap_or(max_idx.max(10) as u32);
         let found = client.search(&query.join(" "), 1, page_size).await?;
         if found.is_empty() {
             return Err(Error::InvalidArgument("搜索无结果".into()));
@@ -900,75 +936,56 @@ async fn cmd_download(
         }
     }
 
-    println!(
-        "平台：{}  输出目录：{}  格式：{}  音质：{}",
-        ctx.platform.app_name(),
-        flags
-            .output_dir
-            .as_deref()
-            .unwrap_or(&ctx.cfg.output_dir)
-            .display(),
-        match flags.format.unwrap_or(ctx.cfg.format) {
-            OutputFormat::Mp3 => "MP3",
-            OutputFormat::Flac => "FLAC",
-            OutputFormat::Source => "源格式",
-        },
-        flags.quality.as_deref().unwrap_or(&ctx.cfg.quality),
-    );
-
+    let job_cfg = &ctx.cfg;
     if dry_run {
+        let selection = job_cfg.quality.parse::<QualitySelection>()?;
+        let mut failed = false;
         for song in &songs {
-            let membership = client.union_vip().await.ok();
-            let access = client.privilege(song, membership.as_ref()).await?;
-            print_privilege(
-                song,
-                &access,
-                membership.as_ref().map(|m| m.label()).as_deref(),
-            );
-            let sel: QualitySelection = flags
-                .quality
-                .as_deref()
-                .unwrap_or(&ctx.cfg.quality)
-                .parse()?;
-            let mut tmp_cfg = ctx.cfg.clone();
-            flags.apply_to(&mut tmp_cfg)?;
-            for q in crate::quality::candidate_qualities(sel, &tmp_cfg) {
-                let hash = access
-                    .iter()
-                    .find(|a| a.quality == q && !a.hash.is_empty())
-                    .map(|a| a.hash.clone())
-                    .or_else(|| song.hash_for(q.as_param()).map(str::to_string));
-                if let Some(h) = hash {
-                    match client.resolve_stream_for_quality(song, q, &h).await {
-                        Ok(stream) => {
-                            let host = stream
-                                .urls
-                                .first()
-                                .and_then(|u| url::Url::parse(u).ok())
-                                .and_then(|u| u.host_str().map(str::to_string))
-                                .unwrap_or_default();
-                            println!(
-                                "  [可解析] {} -> 通道 {}，CDN 主机 {}（备用 URL {} 个），hash={}（签名参数已省略）",
-                                q.label(),
-                                stream.route,
-                                host,
-                                stream.urls.len().saturating_sub(1),
-                                h
-                            );
-                            break;
-                        }
-                        Err(e) => println!("  [未取到] {} -> {e}", q.label()),
+            let (candidates, warnings) =
+                crate::downloader::plan_candidates(client, song, selection, job_cfg, None).await?;
+            for warning in warnings {
+                eprintln!("提示：{warning}");
+            }
+            let mut resolved = false;
+            for candidate in candidates {
+                match client
+                    .resolve_stream_for_quality(song, candidate.quality, &candidate.hash)
+                    .await
+                {
+                    Ok(stream) => {
+                        let host = stream
+                            .urls
+                            .first()
+                            .and_then(|u| url::Url::parse(u).ok())
+                            .and_then(|u| u.host_str().map(str::to_owned))
+                            .unwrap_or_default();
+                        let declared = match stream.ext_hint.trim_start_matches('.') {
+                            hint @ ("mp3" | "flac" | "ogg" | "aac" | "m4a" | "wav" | "dsf") => hint,
+                            _ => "未知",
+                        };
+                        println!(
+                            "[可解析] {} · {} · {} · {} · 上游格式提示 {}（媒体未验证）",
+                            song.title,
+                            candidate.quality.label(),
+                            stream.route,
+                            host,
+                            declared
+                        );
+                        resolved = true;
+                        break;
                     }
+                    Err(e @ (Error::SsaRequired(_) | Error::AuthExpired(_))) => return Err(e),
+                    Err(e) => eprintln!(
+                        "[未取到] {} · {}：{e}",
+                        song.title,
+                        candidate.quality.label()
+                    ),
                 }
             }
+            failed |= !resolved;
         }
-        return Ok(0);
+        return Ok(if failed { 1 } else { 0 });
     }
-
-    let mut job_cfg = ctx.cfg.clone();
-    flags.apply_to(&mut job_cfg)?;
-    // 用应用了 flags 的配置构建一个任务客户端，确保 HTTP 超时/偏好一致
-    let task_client = KugouClient::new(job_cfg.clone(), ctx.platform, ctx.session.clone())?;
 
     let cancel = CancellationToken::new();
     let cancel_for_signal = cancel.clone();
@@ -979,17 +996,17 @@ async fn cmd_download(
         }
     });
 
-    let base_ov = JobOverrides::from_config(&job_cfg);
+    let base_ov = JobOverrides::from_config(job_cfg);
     let total_tasks = songs.len();
-    let multi = total_tasks > 1;
+    let multi = total_tasks > 1 || !std::io::stderr().is_terminal();
     let finished_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
     let task_futures: Vec<_> = songs
         .into_iter()
         .map(|song| {
             let mut ov = base_ov.clone();
-            ov.track_no = song_album_index(&song);
-            let tc = &task_client;
+            ov.track_no = song.track_no;
+            let tc = client;
             let cancel_child = cancel.child_token();
             let done_counter = finished_count.clone();
             let label = format!("{} - {}", song.artist, song.title);
@@ -1064,14 +1081,15 @@ async fn cmd_download(
         } else if summary.failed.is_empty() {
             130
         } else {
-            1
+            summary
+                .failed
+                .iter()
+                .map(|(_, e)| e.exit_code())
+                .max()
+                .unwrap_or(1)
+                .into()
         },
     )
-}
-
-fn song_album_index(song: &crate::model::Song) -> Option<u32> {
-    let _ = song;
-    None
 }
 
 #[derive(Default)]
@@ -1088,6 +1106,7 @@ fn print_cli_progress(
 ) {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     match ev {
+        DownloadEvent::AttemptStarted => *st = LastProgressState::default(),
         DownloadEvent::Stage(s) => {
             if st.last_stage != s {
                 st.last_stage = s.clone();

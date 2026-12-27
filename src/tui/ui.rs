@@ -11,7 +11,7 @@ use crate::tui::icons::Icons;
 use crate::tui::state::{
     App, CoverPreview, DetailTab, DownloadTask, FocusPane, LyricPreview, Modal, QualityPreview,
     TaskStatus, ViewMode, compute_regions, compute_window_scroll, detail_tab_rects,
-    format_duration_ms, is_tiny_area, song_key, visible_input_slice,
+    format_duration_ms, is_tiny_area, list_row_height, song_key, visible_input_slice,
 };
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
@@ -116,7 +116,7 @@ pub fn render(f: &mut Frame<'_>, app: &App) {
     render_status_bar(f, regions.status_bar, app, icons);
 
     if let Some(modal) = app.modal.as_ref() {
-        render_modal(f, modal, app, icons);
+        render_modal(f, modal, icons);
     }
 }
 
@@ -421,7 +421,7 @@ fn render_search_list(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
                 Line::from(truncate_width(err, inner.width.saturating_sub(2) as usize)),
                 Line::from(""),
                 Line::from(Span::styled(
-                    "按 / 修改关键词，或按 r 重试当前歌曲",
+                    "按 / 修改关键词，或按 r 重试搜索",
                     Style::default().fg(muted()),
                 )),
             ]
@@ -668,7 +668,7 @@ fn render_queue_list(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
         return;
     }
 
-    let rh: usize = if rows_h >= 12 { 2 } else { 1 };
+    let rh = list_row_height(ViewMode::Queue, rows_h as usize);
     let visible = (rows_h as usize) / rh;
     if visible == 0 {
         return;
@@ -687,6 +687,7 @@ fn render_queue_list(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
             TaskStatus::Running => (icons.spinner(app.spinner_tick), Color::Yellow),
             TaskStatus::Done => (icons.check(), Color::Green),
             TaskStatus::Failed => (icons.cross(), Color::Red),
+            TaskStatus::Cancelling => (icons.spinner(app.spinner_tick), Color::Yellow),
             TaskStatus::Cancelled => (icons.cross(), muted()),
         };
         let rw = inner.width as usize;
@@ -702,6 +703,7 @@ fn render_queue_list(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
             TaskStatus::Done => task.quality_label.clone(),
             TaskStatus::Failed => "失败".into(),
             TaskStatus::Queued => "排队".into(),
+            TaskStatus::Cancelling => "正在取消".into(),
             TaskStatus::Cancelled => "取消".into(),
         };
         let head_style = if selected {
@@ -846,7 +848,7 @@ fn render_detail(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
             )
         })
         .unwrap_or_else(|| "曲目详情".to_string());
-    let focused = app.focus == FocusPane::Detail && app.modal.is_none();
+    let focused = (app.focus == FocusPane::Detail || app.narrow_show_detail) && app.modal.is_none();
     let b = block(format!(" {title} "), focused);
     let inner = b.inner(area);
     f.render_widget(b, area);
@@ -860,7 +862,7 @@ fn render_detail(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
             Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 1),
         )
     } else {
-        (inner, inner)
+        (Rect::new(inner.x, inner.y, inner.width, 0), inner)
     };
 
     let tab_rects = detail_tab_rects(tab_rect);
@@ -1018,7 +1020,9 @@ fn render_lyric_tab(f: &mut Frame<'_>, area: Rect, app: &App, song: &Song, icons
             }
         }
     }
-    let scroll = app.detail_scroll.min(lines.len().saturating_sub(1));
+    let scroll = app
+        .detail_scroll
+        .min(lines.len().saturating_sub(area.height as usize));
     let visible: Vec<Line<'static>> = lines
         .into_iter()
         .skip(scroll)
@@ -1060,6 +1064,9 @@ fn quality_rows_fallback(
         Quality::K320,
         Quality::K128,
         Quality::Super,
+        Quality::ViperAtmos,
+        Quality::ViperTape,
+        Quality::ViperClear,
     ];
     for q in base {
         let acc = access.and_then(|list| list.iter().find(|a| a.quality == q));
@@ -1072,14 +1079,12 @@ fn quality_rows_fallback(
             .unwrap_or(0);
         let fmt_info = acc
             .map(|a| {
-                if a.bitrate >= 10_000 {
+                if a.bitrate > 0 {
                     format!(
                         "{}/{}",
                         a.extname.to_uppercase(),
-                        format_size(a.bitrate as u64)
+                        crate::quality::format_bitrate(a.bitrate)
                     )
-                } else if a.bitrate > 0 {
-                    format!("{}/{}k", a.extname.to_uppercase(), a.bitrate)
                 } else {
                     a.extname.to_uppercase()
                 }
@@ -1088,7 +1093,7 @@ fn quality_rows_fallback(
             .unwrap_or_else(|| {
                 song.bitrate_hint
                     .get(q.as_param())
-                    .map(|b| format!("{}k", if *b > 10_000 { *b / 1000 } else { *b }))
+                    .map(|b| crate::quality::format_bitrate(*b))
                     .unwrap_or_else(|| q.short_label().to_string())
             });
         let note = match acc {
@@ -1096,7 +1101,7 @@ fn quality_rows_fallback(
                 if a.need_vip_hint || a.account_can_hint == Some(false) {
                     "预检需会员权益（以实测为准）".to_string()
                 } else {
-                    "预检可用*".to_string()
+                    "未见会员标记".to_string()
                 }
             }
             Some(_) if search_has => "搜索结果含 hash*".to_string(),
@@ -1160,7 +1165,10 @@ fn render_quality_tab(f: &mut Frame<'_>, area: Rect, app: &App, song: &Song, ico
     let row_h = 1u16;
     let list_top = area.y + 1;
     let max_table_rows = area.height.saturating_sub(5).max(1);
-    for (i, (q, exists, size, fmt, note, vip)) in rows.iter().enumerate() {
+    let offset = app
+        .detail_scroll
+        .min(rows.len().saturating_sub(max_table_rows as usize));
+    for (i, (q, exists, size, fmt, note, vip)) in rows.iter().skip(offset).enumerate() {
         if i as u16 >= max_table_rows {
             break;
         }
@@ -1219,7 +1227,11 @@ fn render_quality_tab(f: &mut Frame<'_>, area: Rect, app: &App, song: &Song, ico
         );
     }
 
-    let note_top = list_top + (rows.len().min(max_table_rows as usize) as u16);
+    let note_top = list_top
+        + (rows
+            .len()
+            .saturating_sub(offset)
+            .min(max_table_rows as usize) as u16);
     if note_top < area.y + area.height {
         let notes = vec![
             Line::from(Span::styled(
@@ -1287,10 +1299,7 @@ fn render_cover_tab(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
             }
             let cap_y = y0 + cell_rows as u16 + 1;
             if cap_y < area.y + area.height {
-                let cap = format!(
-                    "原图 {}×{} · 下载时会内嵌高清原图",
-                    p.orig_width, p.orig_height
-                );
+                let cap = format!("封面原图 {}×{}", p.orig_width, p.orig_height);
                 f.render_widget(
                     Paragraph::new(truncate_width(&cap, area.width as usize))
                         .alignment(Alignment::Center)
@@ -1408,7 +1417,9 @@ fn render_info_tab(f: &mut Frame<'_>, area: Rect, app: &App, song: &Song) {
         "键位提示：t 或 [ ] 切换详情标签，Tab 切换列表/详情焦点，j/k 在详情聚焦时滚动。"
             .to_string(),
     ];
-    let scroll = app.detail_scroll.min(lines_text.len().saturating_sub(1));
+    let scroll = app
+        .detail_scroll
+        .min(lines_text.len().saturating_sub(area.height as usize));
     let out: Vec<Line> = lines_text
         .into_iter()
         .skip(scroll)
@@ -1583,12 +1594,12 @@ fn centered_rect(area: Rect, max_w: u16, max_h: u16) -> Rect {
     Rect::new(x, y, w, h)
 }
 
-fn render_modal(f: &mut Frame<'_>, modal: &Modal, app: &App, icons: Icons) {
+fn render_modal(f: &mut Frame<'_>, modal: &Modal, icons: Icons) {
     let area = f.area();
     match modal {
         Modal::Help => render_help_modal(f, area),
         Modal::ExportConfig { .. } => {
-            render_export_modal(f, area, app, modal, icons);
+            render_export_modal(f, area, modal, icons);
         }
         Modal::Login {
             url,
@@ -1755,7 +1766,7 @@ fn export_field_value(
             OutputFormat::Flac => "FLAC（仅无损源可导出，有损源硬拦截）".into(),
             OutputFormat::Source => "源格式（保留源容器与编码，不转码）".into(),
         },
-        1 => format!("{}（best=FLAC→Hi-Res→320→128）", draft.quality_label()),
+        1 => draft.quality_label(),
         2 => draft.channels_short().to_string(),
         3 => on_off(draft.embed_lyrics),
         4 => on_off(draft.write_lrc),
@@ -1769,20 +1780,20 @@ fn export_field_value(
     }
 }
 
-fn render_export_modal(f: &mut Frame<'_>, area: Rect, app: &App, modal: &Modal, icons: Icons) {
+fn render_export_modal(f: &mut Frame<'_>, area: Rect, modal: &Modal, icons: Icons) {
     let Modal::ExportConfig {
         draft,
         cursor,
         edit_dir,
         dir_buf,
-        target_count,
+        targets,
     } = modal
     else {
         return;
     };
     let cursor = *cursor;
     let edit_dir = *edit_dir;
-    let target_count = *target_count;
+    let target_count = targets.len();
     let rect = centered_rect(area, 90, 29);
     f.render_widget(Clear, rect);
     let b = block(
@@ -1800,8 +1811,8 @@ fn render_export_modal(f: &mut Frame<'_>, area: Rect, app: &App, modal: &Modal, 
     }
 
     // 当前高亮歌曲资源摘要
-    let hint = app
-        .current_song()
+    let hint = targets
+        .first()
         .map(|s| {
             let mut parts = Vec::new();
             for (label, q) in [
@@ -1908,7 +1919,7 @@ fn render_export_modal(f: &mut Frame<'_>, area: Rect, app: &App, modal: &Modal, 
             Rect::new(inner.x, foot_y + 1, inner.width, 1),
         );
     }
-    if foot_y + 3 < inner.y + inner.height {
+    if foot_y + 2 < inner.y + inner.height {
         let warn = if draft.format == OutputFormat::Flac {
             "提示：所选格式为 FLAC，若实测源编码有损将拒绝该曲目导出，不会用 MP3 冒充无损。"
         } else if matches!(draft.selection, crate::quality::QualitySelection::One(q) if q.expects_lossless_hint())

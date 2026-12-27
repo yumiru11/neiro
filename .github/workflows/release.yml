@@ -12,6 +12,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+
   prepare:
     name: Validate release metadata
     runs-on: ubuntu-24.04
@@ -44,7 +47,7 @@ jobs:
 
   build:
     name: Build ${{ matrix.target }}
-    needs: prepare
+    needs: [prepare, verify]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
@@ -78,6 +81,13 @@ jobs:
           "./target/${{ matrix.target }}/release/neiro" --version
           file "./target/${{ matrix.target }}/release/neiro"
 
+      - name: Collect third-party license texts
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p dist
+          python3 .github/scripts/dependency-notices.py "$TARGET" dist/DEPENDENCY_LICENSES.txt
+
       - name: Create portable archive
         env:
           TARGET: ${{ matrix.target }}
@@ -89,6 +99,7 @@ jobs:
           mkdir -p "${root}"
           install -m 0755 "target/${TARGET}/release/neiro" "${root}/neiro"
           install -m 0644 README.md LICENSE THIRD_PARTY_NOTICES.md CHANGELOG.md "${root}/"
+          install -m 0644 dist/DEPENDENCY_LICENSES.txt "${root}/"
           tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
             -C "${stage}" -cf - "neiro-${TARGET}" | gzip -9n > "dist/neiro-${TARGET}.tar.gz"
           rm -rf "${stage}"

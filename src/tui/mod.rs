@@ -13,4 +13,5 @@ mod app;
 mod worker;
 
 pub use app::run_tui;
+pub(crate) use app::run_with_client;
 pub use state::{App, AppCommand, AppEvent};

@@ -4,7 +4,6 @@ use crate::error::{Error, Result};
 use crate::platform::Platform;
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -83,7 +82,7 @@ impl std::str::FromStr for NerdFontMode {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct EndpointOverrides {
     pub gateway: Option<String>,
     pub login: Option<String>,
@@ -110,13 +109,13 @@ impl EndpointOverrides {
                 )));
             }
         };
-        *slot = Some(url.trim_end_matches('/').to_string());
+        *slot = Some(validate_endpoint(url)?);
         Ok(())
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct AppConfig {
     pub platform: Platform,
     pub output_dir: PathBuf,
@@ -143,6 +142,22 @@ pub struct AppConfig {
     pub proxy: Option<String>,
     pub nerd_font: NerdFontMode,
     pub endpoints: EndpointOverrides,
+}
+
+pub(crate) fn validate_endpoint(value: &str) -> Result<String> {
+    let url = url::Url::parse(value.trim()).map_err(|_| Error::Config("服务地址无效".into()))?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(Error::Config(
+            "服务地址须使用 HTTP(S)，且不含凭据、查询参数或片段".into(),
+        ));
+    }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
 pub fn default_output_dir() -> PathBuf {
@@ -210,16 +225,18 @@ pub fn default_session_path() -> PathBuf {
 
 impl AppConfig {
     pub fn load(path: Option<&Path>) -> Result<Self> {
+        let explicit = path.is_some();
         let path = path.map(PathBuf::from).unwrap_or_else(default_config_path);
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-        let text = fs::read_to_string(&path).map_err(|e| Error::io_path(&path, e))?;
-        let mut cfg: Self = toml::from_str(&text)
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => {
+                return Ok(Self::default());
+            }
+            Err(e) => return Err(Error::io_path(&path, e)),
+        };
+        let cfg: Self = toml::from_str(&text)
             .map_err(|e| Error::Config(format!("解析 {} 失败：{e}", path.display())))?;
         cfg.validate()?;
-        // 规范化并发与超时边界
-        cfg.concurrency = cfg.concurrency.clamp(1, 8);
         Ok(cfg)
     }
 
@@ -235,18 +252,55 @@ impl AppConfig {
         if self.concurrency == 0 || self.concurrency > 8 {
             return Err(Error::Config("concurrency 必须在 1..=8 之间".into()));
         }
+        self.quality.parse::<crate::quality::QualitySelection>()?;
+        if self.best_chain.is_empty() {
+            return Err(Error::Config("best_chain 至少需要一个音质".into()));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for quality in &self.best_chain {
+            if !seen.insert(quality.parse::<crate::quality::Quality>()?) {
+                return Err(Error::Config(format!("best_chain 包含重复音质 {quality}")));
+            }
+        }
+        if self.filename_template.trim().is_empty() || self.output_dir.as_os_str().is_empty() {
+            return Err(Error::Config("输出目录与文件名模板不能为空".into()));
+        }
+        if self.retries > 3
+            || [
+                self.connect_timeout_secs,
+                self.api_timeout_secs,
+                self.body_idle_timeout_secs,
+            ]
+            .into_iter()
+            .any(|seconds| !(1..=600).contains(&seconds))
+        {
+            return Err(Error::Config(
+                "重试次数须为 0..=3，超时须为 1..=600 秒".into(),
+            ));
+        }
         Ok(())
     }
 
-    pub fn save(&self, path: &Path) -> Result<()> {
+    pub fn save(&self, path: &Path, overwrite: bool) -> Result<()> {
+        use std::io::Write;
+
+        self.validate()?;
         let text = toml::to_string_pretty(self)
             .map_err(|e| Error::Config(format!("序列化配置失败：{e}")))?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| Error::io_path(parent, e))?;
-        }
-        let tmp = path.with_extension(format!("toml.tmp-{}", std::process::id()));
-        fs::write(&tmp, text).map_err(|e| Error::io_path(&tmp, e))?;
-        fs::rename(&tmp, path).map_err(|e| Error::io_path(path, e))?;
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(dir).map_err(|e| Error::io_path(dir, e))?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| Error::io_path(dir, e))?;
+        tmp.write_all(text.as_bytes())
+            .map_err(|e| Error::io_path(tmp.path(), e))?;
+        let result = if overwrite {
+            tmp.persist(path)
+        } else {
+            tmp.persist_noclobber(path)
+        };
+        result.map_err(|e| Error::io_path(path, e.error))?;
         Ok(())
     }
 
@@ -264,26 +318,15 @@ impl AppConfig {
         if let Some(p) = proxy {
             self.proxy = Some(p.to_string());
         }
-        if let Ok(v) = std::env::var("NEIRO_NERD_FONT")
-            && let Ok(m) = v.parse()
-        {
-            self.nerd_font = m;
+        if let Ok(v) = std::env::var("NEIRO_NERD_FONT") {
+            self.nerd_font = v.parse().map_err(Error::Config)?;
         }
         for pair in endpoint_pairs {
-            let (k, v) = pair.split_once('=').ok_or_else(|| {
-                Error::InvalidArgument(format!("--endpoint 需要 SERVICE=URL 格式，收到 {pair}"))
-            })?;
+            let (k, v) = pair
+                .split_once('=')
+                .ok_or_else(|| Error::InvalidArgument("--endpoint 需要 SERVICE=URL 格式".into()))?;
             self.endpoints.set(k, v)?;
         }
-        self.concurrency = self.concurrency.clamp(1, 8);
-        Ok(())
-    }
-
-    pub fn non_default_notes(&self) -> Vec<String> {
-        let mut notes = BTreeMap::new();
-        if self.proxy.is_some() {
-            notes.insert("proxy", "已启用代理");
-        }
-        notes.values().map(|s| (*s).to_string()).collect()
+        self.validate()
     }
 }

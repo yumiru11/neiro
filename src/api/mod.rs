@@ -7,9 +7,8 @@
 
 use crate::config::AppConfig;
 use crate::crypto::{
-    Params, SessionAes, aes_encrypt_pkcs7, decrypt_register_response, encode_query,
-    fixed_aes256_encrypt_hex, playlist_aes_encrypt, rsa_pkcs1_hex, rsa_raw_hex, sign_android,
-    sign_track_key, sign_web, value_to_param_string,
+    Params, decrypt_register_response, encode_query, playlist_aes_encrypt, rsa_pkcs1_hex,
+    sign_android, sign_track_key, sign_web, value_to_param_string,
 };
 use crate::error::{Error, Result, safe_endpoint, summarize_api_json, truncate_chars};
 use crate::lyric::krc_to_lrc;
@@ -173,15 +172,12 @@ impl RawResponse {
         serde_json::from_slice(&self.bytes).map_err(|_| Error::Api {
             endpoint: "response".into(),
             status: self.status,
-            message: format!(
-                "响应非有效 JSON：{}",
-                truncate_chars(&safe_text_preview(&self.bytes), 160)
-            ),
+            message: "响应非有效 JSON".into(),
         })
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LyricCandidate {
     pub id: String,
     pub accesskey: String,
@@ -211,7 +207,7 @@ pub enum QrStatus {
     Expired,
     Waiting,
     Scanned,
-    Success { token: String, userid: u64 },
+    Success { userid: u64 },
 }
 
 #[derive(Debug, Clone)]
@@ -226,20 +222,22 @@ pub struct PlaybackResponse {
     pub urls: Vec<String>,
     pub hash: String,
     pub extname: String,
-    pub file_size: u64,
-    pub status: i64,
+    pub status: Option<i64>,
     pub has_offset: bool,
     pub message: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ResolvedStream {
     pub urls: Vec<String>,
-    pub requested_hash: String,
-    pub quality: crate::quality::Quality,
-    pub route: &'static str,
     pub ext_hint: String,
-    pub file_size_hint: u64,
+    pub route: &'static str,
+}
+
+struct CachedAuth {
+    userid: u64,
+    token: String,
+    value: String,
 }
 
 pub struct KugouClient {
@@ -250,8 +248,7 @@ pub struct KugouClient {
     api_http: reqwest::Client,
     media_http: reqwest::Client,
     dfid_lock: AsyncMutex<()>,
-    refresh_lock: AsyncMutex<()>,
-    user_auth_cache: Mutex<Option<String>>,
+    user_auth_cache: Mutex<Option<CachedAuth>>,
 }
 
 impl KugouClient {
@@ -276,27 +273,27 @@ impl KugouClient {
         ];
         for (service, opt, env_key) in map {
             if let Some(url) = opt {
-                bases.insert(service, url.trim_end_matches('/').to_string());
+                bases.insert(service, crate::config::validate_endpoint(url)?);
             } else if let Ok(url) = std::env::var(env_key)
                 && !url.trim().is_empty()
             {
-                bases.insert(service, url.trim_end_matches('/').to_string());
+                bases.insert(service, crate::config::validate_endpoint(&url)?);
             }
         }
-        // 初始化一次会话快照（确保设备身份已持久化）
-        let _ = session.snapshot(platform)?;
-
         let mut api_builder = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(cfg.connect_timeout_secs.max(3)))
+            .connect_timeout(Duration::from_secs(cfg.connect_timeout_secs))
             .user_agent(USER_AGENT)
+            .redirect(reqwest::redirect::Policy::none())
             .gzip(true);
         let mut media_builder = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(cfg.connect_timeout_secs.max(3)))
+            .connect_timeout(Duration::from_secs(cfg.connect_timeout_secs))
             .user_agent(USER_AGENT)
             .gzip(false);
-        if let Some(proxy) = cfg.proxy.as_deref().filter(|p| !p.trim().is_empty()) {
-            let p = reqwest::Proxy::all(proxy)
-                .map_err(|e| Error::Config(format!("代理地址 {proxy} 无效：{e}")))?;
+        if cfg.proxy.as_deref() == Some("") {
+            api_builder = api_builder.no_proxy();
+            media_builder = media_builder.no_proxy();
+        } else if let Some(proxy) = cfg.proxy.as_deref() {
+            let p = reqwest::Proxy::all(proxy).map_err(|_| Error::Config("代理地址无效".into()))?;
             api_builder = api_builder.proxy(p.clone());
             media_builder = media_builder.proxy(p);
         }
@@ -315,7 +312,6 @@ impl KugouClient {
             api_http,
             media_http,
             dfid_lock: AsyncMutex::new(()),
-            refresh_lock: AsyncMutex::new(()),
             user_auth_cache: Mutex::new(None),
         })
     }
@@ -336,7 +332,7 @@ impl KugouClient {
     }
 
     pub fn body_idle_timeout(&self) -> Duration {
-        Duration::from_secs(self.cfg.body_idle_timeout_secs.max(3))
+        Duration::from_secs(self.cfg.body_idle_timeout_secs)
     }
 
     fn default_params(&self, sess: &PlatformSession) -> Params {
@@ -368,6 +364,10 @@ impl KugouClient {
             params.insert(k.clone(), v.clone());
         }
 
+        if matches!(req.service, Service::Lyrics | Service::Cover) {
+            params.remove("token");
+            params.remove("userid");
+        }
         match req.sign {
             SignKind::Android => {
                 let sig = sign_android(&params, &req.body, self.platform.android_salt());
@@ -395,6 +395,7 @@ impl KugouClient {
         let endpoint_label = format!("{} {}", req.method, safe_endpoint(&full_url));
 
         let mut builder = self.api_http.request(req.method.clone(), &full_url);
+        let account_service = !matches!(req.service, Service::Lyrics | Service::Cover);
         let mut headers = HeaderMap::new();
         headers.insert(HEADER_UA, HeaderValue::from_static(USER_AGENT));
         let dfid = sess.dfid_or_dash().to_string();
@@ -427,7 +428,7 @@ impl KugouClient {
             "dfid={dfid}; KUGOU_API_GUID={}; KUGOU_API_DEV={}; KUGOU_API_MID={}",
             sess.guid, sess.dev, sess.mid
         );
-        if !sess.token.is_empty() {
+        if account_service && !sess.token.is_empty() {
             cookie.push_str(&format!("; token={}; userid={}", sess.token, sess.userid));
         }
         headers.insert("cookie", header_value(&cookie)?);
@@ -443,7 +444,7 @@ impl KugouClient {
         if !req.body.is_empty() {
             builder = builder.body(req.body.clone());
         }
-        builder = builder.timeout(Duration::from_secs(self.cfg.api_timeout_secs.max(3)));
+        builder = builder.timeout(Duration::from_secs(self.cfg.api_timeout_secs));
 
         let resp = builder
             .send()
@@ -452,13 +453,9 @@ impl KugouClient {
         let status = resp.status();
         let headers = resp.headers().clone();
 
-        if let Some(ssa) = headers
-            .get("ssa-code")
-            .or_else(|| headers.get("SSA-CODE"))
-            .and_then(|v| v.to_str().ok())
-        {
+        if headers.contains_key("ssa-code") {
             return Err(Error::SsaRequired(format!(
-                "端点 {endpoint_label} 返回 ssa-code={ssa}"
+                "端点 {endpoint_label} 返回安全验证标记"
             )));
         }
 
@@ -477,47 +474,36 @@ impl KugouClient {
                 }
             }
         }
-        if cookie_dfid.is_some() || cookie_t1.is_some() {
-            let _ = self.session.update(self.platform, |s| {
+        if account_service && status.is_success() && (cookie_dfid.is_some() || cookie_t1.is_some())
+        {
+            self.session.update(self.platform, |s| {
+                if (s.userid, &s.token) != (sess.userid, &sess.token) {
+                    return;
+                }
                 if let Some(d) = &cookie_dfid {
                     s.dfid = d.clone();
                 }
                 if let Some(t1) = &cookie_t1 {
                     s.t1 = t1.clone();
                 }
-            });
+            })?;
         }
 
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| Error::http(&endpoint_label, e))?
-            .to_vec();
-
+        let bytes = read_bounded_body(resp, 4 * 1024 * 1024, &endpoint_label).await?;
         if !status.is_success() {
-            let message = if bytes.first() == Some(&b'{') {
-                serde_json::from_slice::<Value>(&bytes)
-                    .ok()
-                    .map(|v| summarize_api_json(&v))
-                    .unwrap_or_else(|| truncate_chars(&safe_text_preview(&bytes), 160))
-            } else {
-                let preview = safe_text_preview(&bytes);
-                if preview.trim().is_empty() {
-                    status.canonical_reason().unwrap_or("HTTP 错误").to_string()
-                } else if preview.contains("<html") || preview.contains("<HTML") {
-                    "上游返回 HTML 错误页（网关路由或目标服务异常）".to_string()
-                } else {
-                    truncate_chars(&preview, 160)
-                }
-            };
+            if let Ok(value) = serde_json::from_slice::<Value>(&bytes)
+                && let Err(e @ (Error::AuthExpired(_) | Error::SsaRequired(_))) =
+                    check_business_json(&endpoint_label, status.as_u16(), &value)
+            {
+                return Err(e);
+            }
             return Err(Error::Api {
                 endpoint: endpoint_label,
                 status: status.as_u16(),
-                message,
+                message: status.canonical_reason().unwrap_or("HTTP 错误").to_owned(),
             });
         }
 
-        let _ = (status, bytes.len());
         let raw = RawResponse {
             status: status.as_u16(),
             headers,
@@ -534,12 +520,14 @@ impl KugouClient {
         Ok(raw)
     }
 
-    pub async fn send_json(&self, req: ApiRequest) -> Result<Value> {
+    pub async fn send_json(&self, mut req: ApiRequest) -> Result<Value> {
         let check = req.check_business;
+        let endpoint = format!("{} {}", req.method, req.path);
+        req.check_business = false;
         let raw = self.send(req).await?;
         let val = raw.json()?;
         if check {
-            check_business_json("business", raw.status, &val)?;
+            check_business_json(&endpoint, raw.status, &val)?;
         }
         Ok(val)
     }
@@ -620,12 +608,8 @@ impl KugouClient {
         let dec = decrypt_register_response(&raw.bytes, &short_key).map_err(|e| {
             Error::Crypto(format!("设备注册响应解密失败（HTTP {}）：{e}", raw.status))
         })?;
-        let val: Value = serde_json::from_slice(&dec).map_err(|_| {
-            Error::Crypto(format!(
-                "设备注册解密结果不是 JSON：{}",
-                truncate_chars(&safe_text_preview(&dec), 120)
-            ))
-        })?;
+        let val: Value = serde_json::from_slice(&dec)
+            .map_err(|_| Error::Crypto("设备注册解密结果不是 JSON".into()))?;
         if let Some(ec) = val
             .get("error_code")
             .map(|v| loose_i64(Some(v)))
@@ -709,12 +693,13 @@ impl KugouClient {
                     s.userid = userid;
                     if let Some(t1) = data.get("t1") {
                         let t1s = loose_str(Some(t1));
-                        if !t1s.is_empty() {
-                            s.t1 = t1s;
-                        }
+                        s.t1 = t1s;
+                    } else {
+                        s.t1.clear();
                     }
+                    s.nickname = None;
                 })?;
-                QrStatus::Success { token, userid }
+                QrStatus::Success { userid }
             }
             _ => QrStatus::Waiting,
         })
@@ -727,6 +712,9 @@ impl KugouClient {
     ) -> Result<PlatformSession> {
         // 注册 dfid 失败不阻断扫码创建（例如服务离线或已有限流）
         if let Err(e) = self.ensure_dfid(false).await {
+            if matches!(e, Error::SsaRequired(_)) {
+                return Err(e);
+            }
             on_event(QrEvent::PollWarning(format!(
                 "设备指纹预注册未完成（不影响尝试扫码）：{e}"
             )));
@@ -737,12 +725,20 @@ impl KugouClient {
             url: qr.url.clone(),
         });
 
-        let deadline = std::time::Instant::now() + timeout;
+        let deadline = tokio::time::Instant::now()
+            .checked_add(timeout)
+            .ok_or_else(|| Error::InvalidArgument("扫码超时设置过大".into()))?;
         let mut last_state: Option<QrStatus> = None;
         let mut consecutive_errors = 0usize;
-        while std::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(1800)).await;
-            match self.qr_check(&qr.key).await {
+        loop {
+            let poll = async {
+                tokio::time::sleep(Duration::from_millis(1800)).await;
+                self.qr_check(&qr.key).await
+            };
+            let result = tokio::time::timeout_at(deadline, poll)
+                .await
+                .map_err(|_| Error::Timeout("扫码登录超时".into()))?;
+            match result {
                 Ok(st) => {
                     consecutive_errors = 0;
                     let changed =
@@ -766,20 +762,11 @@ impl KugouClient {
                                 "二维码已过期，请重新执行 login 或在 TUI 中重新发起登录".into(),
                             ));
                         }
-                        QrStatus::Success { userid, .. } => {
-                            let sess = self.session.snapshot(self.platform)?;
-                            on_event(QrEvent::Status {
-                                status: QrStatus::Success {
-                                    token: String::new(),
-                                    userid,
-                                },
-                                message: format!("登录成功，userid={userid}"),
-                            });
-                            return Ok(sess);
-                        }
+                        QrStatus::Success { .. } => return self.session.snapshot(self.platform),
                         _ => {}
                     }
                 }
+                Err(e @ (Error::SsaRequired(_) | Error::AuthExpired(_))) => return Err(e),
                 Err(e) => {
                     consecutive_errors += 1;
                     on_event(QrEvent::PollWarning(truncate_chars(&e.to_string(), 160)));
@@ -791,121 +778,6 @@ impl KugouClient {
                 }
             }
         }
-        Err(Error::Timeout(
-            "扫码登录超时，请重新发起并在二维码有效期内确认".into(),
-        ))
-    }
-
-    pub async fn refresh_token(&self) -> Result<PlatformSession> {
-        let _guard = self.refresh_lock.lock().await;
-        let sess = self.session.snapshot(self.platform)?;
-        if !sess.is_logged_in() {
-            return Err(Error::AuthRequired("刷新 token 需要先扫码登录".into()));
-        }
-        let now_ms = now_millis();
-        let now_s = now_ms / 1000;
-        let aes = SessionAes::random();
-        let p3_plain = format!(
-            "{{\"clienttime\":{now_s},\"token\":{}}}",
-            serde_json::to_string(&sess.token).unwrap_or_default()
-        );
-        let (p3_key, p3_iv) = self.platform.p3_aes();
-        let p3 = fixed_aes256_encrypt_hex(p3_plain.as_bytes(), p3_key, p3_iv)?;
-        let params_ct = aes.encrypt_hex(b"{}")?;
-        let pk_plain = format!(
-            "{{\"clienttime_ms\":{now_ms},\"key\":\"{}\"}}",
-            aes.temp_key
-        );
-        let pk = rsa_raw_hex(self.platform.rsa_pem(), pk_plain.as_bytes())?;
-
-        let mut body = json!({
-            "dfid": sess.dfid_or_dash(),
-            "p3": p3,
-            "plat": 1,
-            "pk": pk,
-            "params": params_ct,
-            "userid": sess.userid,
-            "clienttime_ms": now_ms,
-            "t3": "MCwwLDAsMCwwLDAsMCwwLDA=",
-        });
-        if self.platform == Platform::Lite {
-            let (t1k, t1iv) = ("5e4ef500e9597fe004bd09a46d8add98", "04bd09a46d8add98");
-            let (t2k, t2iv) = ("fd14b35e3f81af3817a20ae7adae7020", "17a20ae7adae7020");
-            let t1_plain = format!("{}|{now_ms}", sess.t1);
-            let t2_plain = format!(
-                "{}|0f607264fc6318a92b9e13c65db7cd3c|{}|{}|{now_ms}",
-                sess.guid, sess.mac, sess.dev
-            );
-            let t1 = hex_encrypt_ascii_key(&t1_plain, t1k, t1iv)?;
-            let t2 = hex_encrypt_ascii_key(&t2_plain, t2k, t2iv)?;
-            if let Some(obj) = body.as_object_mut() {
-                obj.insert("t1".into(), json!(t1));
-                obj.insert("t2".into(), json!(t2));
-                obj.insert("dev".into(), json!(sess.dev));
-            }
-        } else if let Some(obj) = body.as_object_mut() {
-            obj.insert("t1".into(), json!(0));
-            obj.insert("t2".into(), json!(0));
-        }
-
-        let req = ApiRequest::post(Service::Login, "/v5/login_by_token")
-            .json_body(&body)?
-            .header("Content-Type", "application/json;charset=utf-8");
-        let val = self.send_json(req).await?;
-        if loose_i64(val.get("status")) != 1 {
-            return Err(Error::AuthExpired(format!(
-                "续期接口未返回 status=1：{}",
-                summarize_api_json(&val)
-            )));
-        }
-        let mut data = val.get("data").cloned().unwrap_or_else(|| json!({}));
-        let secu = data
-            .get("secu_params")
-            .or_else(|| data.get("secuParams"))
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        if let Some(secu_hex) = secu
-            && !secu_hex.is_empty()
-        {
-            let plain = aes.decrypt_hex(&secu_hex)?;
-            if let Ok(dec_val) = serde_json::from_slice::<Value>(&plain) {
-                match dec_val {
-                    Value::Object(map) => {
-                        if let Some(obj) = data.as_object_mut() {
-                            for (k, v) in map {
-                                obj.insert(k, v);
-                            }
-                        }
-                    }
-                    Value::String(s) if !s.is_empty() => {
-                        if let Some(obj) = data.as_object_mut() {
-                            obj.insert("token".into(), json!(s));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let new_token = data
-            .get("token")
-            .map(|v| loose_str(Some(v)))
-            .filter(|s| !s.is_empty())
-            .unwrap_or(sess.token);
-        let new_uid = loose_u64(data.get("userid"));
-        let new_uid = if new_uid == 0 { sess.userid } else { new_uid };
-        let t1_str = data
-            .get("t1")
-            .map(|v| loose_str(Some(v)))
-            .filter(|s| !s.is_empty());
-
-        let updated = self.session.update(self.platform, |s| {
-            s.token = new_token;
-            s.userid = new_uid;
-            if let Some(t1) = t1_str {
-                s.t1 = t1;
-            }
-        })?;
-        Ok(updated)
     }
 
     pub async fn union_vip(&self) -> Result<AccountVipStatus> {
@@ -997,21 +869,19 @@ impl KugouClient {
                 .or_else(|| item.get("album_audio_id"))
                 .map(|v| loose_u64(Some(v)))
                 .unwrap_or(0);
-            let mut matched = false;
-            for s in songs.iter_mut() {
-                let sid = if s.mix_song_id != 0 {
-                    s.mix_song_id
-                } else {
+            if entity == 0 {
+                continue;
+            }
+            for song in songs.iter_mut().filter(|s| {
+                let id = if s.mix_song_id == 0 {
                     s.album_audio_id
+                } else {
+                    s.mix_song_id
                 };
-                if (entity != 0 && sid == entity) || (!matched && entity == 0) {
-                    s.merge_kmr(item);
-                    matched = true;
-                    updated += 1;
-                    if entity != 0 {
-                        break;
-                    }
-                }
+                id == entity
+            }) {
+                song.merge_kmr(item);
+                updated += 1;
             }
         }
         Ok(updated)
@@ -1079,64 +949,6 @@ impl KugouClient {
         Ok(v.pop().unwrap_or_default())
     }
 
-    /// 从权益接口的 `data[i].info.image` 或 `trans_param.union_cover` 提取封面 URL 模板。
-    pub async fn enrich_covers_from_privilege(&self, songs: &mut [Song]) -> Result<usize> {
-        if songs.is_empty() {
-            return Ok(0);
-        }
-        let mut body = privilege_body(&songs[0]);
-        let resources: Vec<Value> = songs
-            .iter()
-            .map(|s| {
-                json!({
-                    "type": "audio",
-                    "page_id": 0,
-                    "hash": s.hash.to_ascii_lowercase(),
-                    "album_id": s.album_id,
-                })
-            })
-            .collect();
-        if let Some(obj) = body.as_object_mut() {
-            obj.insert("appid".into(), json!(self.platform.appid()));
-            obj.insert("clientver".into(), json!(self.platform.clientver()));
-            obj.insert("resource".into(), json!(resources));
-        }
-        let val = self
-            .send_json(
-                ApiRequest::post(Service::Gateway, "/v2/get_res_privilege/lite")
-                    .json_body(&body)?
-                    .router("media.store.kugou.com"),
-            )
-            .await?;
-        let Some(arr) = val.get("data").and_then(Value::as_array) else {
-            return Ok(0);
-        };
-        let mut n = 0;
-        for s in songs.iter_mut() {
-            let item = arr
-                .iter()
-                .find(|it| loose_str(it.get("hash")).eq_ignore_ascii_case(&s.hash));
-            if let Some(it) = item {
-                let candidate = it
-                    .pointer("/info/image")
-                    .map(|v| loose_str(Some(v)))
-                    .unwrap_or_default();
-                let candidate = if candidate.starts_with("http") {
-                    candidate
-                } else {
-                    it.pointer("/trans_param/union_cover")
-                        .map(|v| loose_str(Some(v)))
-                        .unwrap_or_default()
-                };
-                if candidate.starts_with("http") {
-                    s.cover_url = Some(candidate);
-                    n += 1;
-                }
-            }
-        }
-        Ok(n)
-    }
-
     pub async fn cover_image_urls(
         &self,
         hash: &str,
@@ -1171,7 +983,7 @@ impl KugouClient {
         let resp = self
             .media_client()
             .get(url)
-            .timeout(Duration::from_secs(self.cfg.api_timeout_secs.max(5)))
+            .timeout(Duration::from_secs(self.cfg.api_timeout_secs))
             .send()
             .await
             .map_err(|e| Error::http(&safe, e))?;
@@ -1182,15 +994,7 @@ impl KugouClient {
                 message: "封面下载 HTTP 状态非 2xx".into(),
             });
         }
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| Error::http("cover", e))?
-            .to_vec();
-        if bytes.len() > 12 * 1024 * 1024 {
-            return Err(Error::Tag("封面图片超过 12MB，已跳过".into()));
-        }
-        Ok(bytes)
+        read_bounded_body(resp, 12 * 1024 * 1024, &safe).await
     }
 
     // -------------------- 播放 URL（直连 + Auth） --------------------
@@ -1241,28 +1045,24 @@ impl KugouClient {
             status: raw.status,
             message: "播放链接接口返回非 JSON".into(),
         })?;
-        // 若业务明确是风控/凭证错误，抛出对应错误以便上层处理
-        let ec = val
-            .get("error_code")
-            .map(|v| loose_i64(Some(v)))
-            .unwrap_or(0);
-        if ec == 20028 {
-            return Err(Error::SsaRequired("/v5/url 返回 20028 需要安全验证".into()));
-        }
-        if ec == 20017 {
-            return Err(Error::AuthExpired("token 已过期（20017）".into()));
-        }
+        check_business_json("/v5/url", raw.status, &val)?;
         Ok(parse_playback_value(&val))
     }
 
     async fn user_verify(&self) -> Result<String> {
-        let cached = self
+        let session = self.session.snapshot(self.platform)?;
+        if !session.is_logged_in() {
+            return Err(Error::AuthRequired("授权请求需要登录".into()));
+        }
+        if let Some(value) = self
             .user_auth_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some(a) = cached {
-            return Ok(a);
+            .as_ref()
+            .filter(|entry| entry.userid == session.userid && entry.token == session.token)
+            .map(|entry| entry.value.clone())
+        {
+            return Ok(value);
         }
         let req = ApiRequest::get(Service::Gateway, "/v1/user_verify")
             .param("module_id", 51)
@@ -1281,7 +1081,11 @@ impl KugouClient {
         *self
             .user_auth_cache
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(auth.clone());
+            .unwrap_or_else(|e| e.into_inner()) = Some(CachedAuth {
+            userid: session.userid,
+            token: session.token,
+            value: auth.clone(),
+        });
         Ok(auth)
     }
 
@@ -1301,26 +1105,7 @@ impl KugouClient {
             .param("clientver", 11561)
             .param("hash", h.clone())
             .router("trackercdngz.kugou.com");
-        let auth_val = match self.send_json(auth_req).await {
-            Ok(v) => v,
-            Err(e) => {
-                // 用户级 auth 过期时清理缓存后重试一次
-                *self
-                    .user_auth_cache
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = None;
-                let fresh = self.user_verify().await?;
-                let req2 = ApiRequest::get(Service::Gateway, "/v1/authorization")
-                    .param("authorization", fresh)
-                    .param("module_id", 51)
-                    .param("album_audio_id", album_audio_id)
-                    .param("clientver", 11561)
-                    .param("hash", h.clone())
-                    .router("trackercdngz.kugou.com");
-                let _ = e;
-                self.send_json(req2).await?
-            }
-        };
+        let auth_val = self.send_json(auth_req).await?;
         let song_auth = auth_val
             .pointer("/data/auth")
             .map(|v| loose_str(Some(v)))
@@ -1380,6 +1165,7 @@ impl KugouClient {
             status: raw.status,
             message: "Auth 播放链接接口返回非 JSON".into(),
         })?;
+        check_business_json("/tracker/v5/url", raw.status, &val)?;
         Ok(parse_playback_value(&val))
     }
 
@@ -1410,9 +1196,9 @@ impl KugouClient {
             if route == "auth" && !logged_in {
                 continue;
             }
-            let attempt: Result<(PlaybackResponse, bool)> = match route {
-                "direct" => self
-                    .playback_direct_raw(
+            let attempt: Result<PlaybackResponse> = match route {
+                "direct" => {
+                    self.playback_direct_raw(
                         resource_hash,
                         q,
                         song.album_id,
@@ -1423,9 +1209,9 @@ impl KugouClient {
                         },
                     )
                     .await
-                    .map(|r| (r, false)),
-                _ => self
-                    .playback_auth_raw(
+                }
+                _ => {
+                    self.playback_auth_raw(
                         resource_hash,
                         q,
                         song.album_id,
@@ -1436,66 +1222,55 @@ impl KugouClient {
                         },
                     )
                     .await
-                    .map(|r| (r, true)),
+                }
             };
             match attempt {
-                Ok((resp, allow_hash_change)) => {
-                    match self.validate_playback(resp, resource_hash, q, allow_hash_change) {
+                Ok(resp) => {
+                    let resp_ext = resp.extname.to_ascii_lowercase();
+                    if q.expects_lossless_hint()
+                        && matches!(resp_ext.trim_start_matches('.'), "mp3" | "aac")
+                    {
+                        errors.push(Error::QualityDowngrade(format!(
+                            "{} 档位返回有损编码声明",
+                            q.label()
+                        )));
+                        continue;
+                    }
+                    match self.validate_playback(resp, resource_hash) {
                         Ok(urls) => {
                             return Ok(ResolvedStream {
                                 urls,
-                                requested_hash: resource_hash.to_string(),
-                                quality: q,
+                                ext_hint: resp_ext,
                                 route,
-                                ext_hint: String::new(),
-                                file_size_hint: 0,
                             });
                         }
-                        Err(e) => {
-                            errors.push(format!(
-                                "{} 路由：{}",
-                                if route == "direct" { "直连" } else { "Auth" },
-                                e
-                            ));
-                            if matches!(e, Error::SsaRequired(_)) {
-                                return Err(e);
-                            }
-                        }
+                        Err(e) => errors.push(e),
                     }
                 }
-                Err(e) => {
-                    errors.push(format!(
-                        "{} 路由：{}",
-                        if route == "direct" { "直连" } else { "Auth" },
-                        truncate_chars(&e.to_string(), 180)
-                    ));
-                    if matches!(e, Error::SsaRequired(_)) {
-                        return Err(e);
-                    }
-                }
+                Err(
+                    e @ (Error::SsaRequired(_) | Error::AuthExpired(_) | Error::AuthRequired(_)),
+                ) => return Err(e),
+                Err(e) => errors.push(e),
             }
         }
-
-        if errors.is_empty() {
-            Err(Error::NotAuthorized(format!(
-                "音质 {} 没有可用取链通道（未登录时 Auth 通道不可用）",
-                q.as_param()
-            )))
-        } else {
-            Err(Error::NotAuthorized(format!(
-                "音质 {} 未能获取完整曲直链：{}",
-                q.as_param(),
-                errors.join("；")
-            )))
+        if errors.len() == 1 {
+            return Err(errors.remove(0));
         }
+        Err(Error::DownloadFailed(format!(
+            "{} 取链失败：{}",
+            q.label(),
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("；"),
+        )))
     }
 
     fn validate_playback(
         &self,
         resp: PlaybackResponse,
         requested_hash: &str,
-        q: crate::quality::Quality,
-        allow_hash_change: bool,
     ) -> Result<Vec<String>> {
         if resp.has_offset {
             return Err(Error::NotAuthorized(
@@ -1503,27 +1278,17 @@ impl KugouClient {
                     .into(),
             ));
         }
-        if resp.urls.is_empty() {
+        if resp.status.is_some_and(|status| status <= 0) || resp.urls.is_empty() {
             return Err(Error::NotAuthorized(format!(
-                "取链接口未返回可用 URL（status={}，{}）",
+                "取链接口未返回可用 URL（status={:?}，{}）",
                 resp.status, resp.message
             )));
         }
-        if !allow_hash_change
-            && !resp.hash.is_empty()
-            && !resp.hash.eq_ignore_ascii_case(requested_hash.trim())
-        {
+        if !resp.hash.is_empty() && !resp.hash.eq_ignore_ascii_case(requested_hash.trim()) {
             return Err(Error::QualityDowngrade(format!(
                 "请求资源 hash {} 但接口返回 {}（疑似静默回落到其它音质资源）",
                 requested_hash.to_ascii_lowercase(),
                 resp.hash.to_ascii_lowercase()
-            )));
-        }
-        let ext = resp.extname.trim_start_matches('.').to_ascii_lowercase();
-        if q.expects_lossless_hint() && matches!(ext.as_str(), "mp3" | "ogg" | "m4a" | "aac") {
-            return Err(Error::QualityDowngrade(format!(
-                "请求音质 {} 预期无损，但接口声明格式为 {ext}（疑似静默降级）",
-                q.as_param()
             )));
         }
         Ok(resp.urls)
@@ -1573,10 +1338,7 @@ impl KugouClient {
         Ok(arr
             .iter()
             .map(|c| {
-                let mut dur = loose_u64(c.get("duration"));
-                if dur > 0 && dur < 2000 {
-                    dur *= 1000;
-                }
+                let dur = loose_u64(c.get("duration_ms").or_else(|| c.get("duration")));
                 LyricCandidate {
                     id: loose_str(c.get("id")),
                     accesskey: loose_str(c.get("accesskey")),
@@ -1631,6 +1393,9 @@ impl KugouClient {
             .decode(content_b64.as_bytes())
             .map_err(|e| Error::Crypto(format!("歌词 base64 解码失败：{e}")))?;
         let contenttype = loose_i64(val.get("contenttype"));
+        if bytes.len() > 2 * 1024 * 1024 {
+            return Err(Error::Verification("歌词数据超过 2 MiB".into()));
+        }
         if (bytes.starts_with(b"krc1") || contenttype == 0)
             && let Ok(krc) = crate::crypto::decode_krc_payload(&bytes)
         {
@@ -1667,16 +1432,30 @@ pub fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-pub fn now_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
+async fn read_bounded_body(
+    response: reqwest::Response,
+    limit: usize,
+    endpoint: &str,
+) -> Result<Vec<u8>> {
+    use futures_util::StreamExt;
 
-fn hex_encrypt_ascii_key(plain: &str, key_ascii: &str, iv_ascii: &str) -> Result<String> {
-    let ct = aes_encrypt_pkcs7(key_ascii.as_bytes(), iv_ascii.as_bytes(), plain.as_bytes())?;
-    Ok(hex::encode(ct))
+    let too_large = || Error::Verification(format!("{endpoint} 的响应超过 {limit} 字节"));
+    if response
+        .content_length()
+        .is_some_and(|size| size > limit as u64)
+    {
+        return Err(too_large());
+    }
+    let mut stream = response.bytes_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| Error::http(endpoint, e))?;
+        if chunk.len() > limit - bytes.len() {
+            return Err(too_large());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 fn numeric_field(v: Option<&Value>) -> Option<i64> {
@@ -1714,13 +1493,6 @@ fn check_business_json(endpoint: &str, status: u16, val: &Value) -> Result<()> {
     Ok(())
 }
 
-fn safe_text_preview(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(&bytes[..bytes.len().min(300)])
-        .chars()
-        .filter(|c| !c.is_control() || *c == ' ')
-        .collect()
-}
-
 pub fn parse_playback_value(val: &Value) -> PlaybackResponse {
     let data = val.get("data").filter(|d| d.is_object()).unwrap_or(val);
     let mut urls = Vec::new();
@@ -1755,21 +1527,16 @@ pub fn parse_playback_value(val: &Value) -> PlaybackResponse {
     let mut seen = HashSet::new();
     urls.retain(|u| seen.insert(u.clone()));
 
-    let offset_val = data
-        .get("hash_offset")
-        .or_else(|| data.get("hashOffset"))
-        .or_else(|| data.get("hashOffsetMs"));
-    let has_offset = offset_val
-        .map(|v| {
-            !v.is_null()
-                && v.as_str() != Some("")
-                && v.as_str() != Some("null")
-                && match v {
-                    Value::Object(map) => !map.is_empty(),
-                    _ => true,
-                }
-        })
-        .unwrap_or(false);
+    let has_offset = [val, data].into_iter().any(|obj| {
+        ["hash_offset", "hashOffset", "hashOffsetMs"]
+            .into_iter()
+            .filter_map(|key| obj.get(key))
+            .any(|v| {
+                !v.is_null()
+                    && !matches!(v.as_str(), Some("" | "null"))
+                    && v.as_object().is_none_or(|map| !map.is_empty())
+            })
+    });
 
     PlaybackResponse {
         urls,
@@ -1780,8 +1547,7 @@ pub fn parse_playback_value(val: &Value) -> PlaybackResponse {
                 .or_else(|| data.get("fileType"))
                 .or_else(|| data.get("format")),
         ),
-        file_size: loose_u64(data.get("fileSize").or_else(|| data.get("size"))),
-        status: loose_i64(data.get("status").or_else(|| val.get("status"))),
+        status: numeric_field(data.get("status").or_else(|| val.get("status"))),
         has_offset,
         message: summarize_api_json(val),
     }

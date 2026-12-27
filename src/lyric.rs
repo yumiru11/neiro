@@ -1,10 +1,6 @@
 //! 歌词解码、KRC→LRC 转换、候选打分与错配拦截。
 //!
-//! 线上实测教训（不可盲信服务端 `score` 第一名）：
-//! - 用纯音乐「下雨声」的 hash 搜歌词，唯一候选可能是长达 320s 的钢琴曲；
-//! - 用 `周杰伦 晴天` 关键词搜索，第一名可能是 116 秒的 DJ 翻唱版；
-//! - 加入「时长差阈值 + 歌名归一化相似度 + 歌手匹配 + 版本词惩罚 + 下载后 ti/ar 头复核」后，
-//!   能稳定选出 269 秒周杰伦原曲；仍低于阈值时宁可不内嵌歌词，也绝不塞错词。
+//! 候选匹配使用版本、标题、歌手和已知时长，并在下载后检查已有的 LRC 标头。
 
 use crate::api::KugouClient;
 use crate::api::LyricCandidate;
@@ -245,11 +241,18 @@ const VERSION_MARKERS: &[&str] = &[
 ];
 
 fn has_extra_version_marker(target: &str, candidate: &str) -> bool {
-    let nt = normalize_text(target);
-    let nc = normalize_text(candidate);
+    let contains = |text: &str, marker: &str| {
+        let text = text.to_lowercase();
+        if marker.is_ascii() {
+            text.split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|word| word == marker)
+        } else {
+            text.contains(marker)
+        }
+    };
     VERSION_MARKERS
         .iter()
-        .any(|m| nc.contains(m) && !nt.contains(m))
+        .any(|m| contains(target, m) != contains(candidate, m))
 }
 
 pub fn artist_similarity(target_artist: &str, cand_singer: &str) -> f64 {
@@ -287,37 +290,24 @@ pub fn score_candidate(
     artist: &str,
     duration_ms: u64,
 ) -> Option<f64> {
-    let d_diff = if duration_ms > 0 && cand.duration_ms > 0 {
-        duration_ms.abs_diff(cand.duration_ms)
-    } else {
-        0
-    };
-
-    let mut t_score = text_similarity(title, &cand.song);
     if has_extra_version_marker(title, &cand.song) {
-        t_score -= 0.35;
-    }
-    t_score = t_score.max(0.0);
-    let a_score = artist_similarity(artist, &cand.singer);
-
-    let pass = if duration_ms > 0 {
-        let duration_ok = d_diff <= 8_000 || (d_diff <= 3_000 && a_score >= 0.5);
-        let text_ok = (t_score >= 0.55 && a_score >= 0.5)
-            || (d_diff <= 2_500 && t_score >= 0.40 && a_score >= 0.72);
-        duration_ok && text_ok
-    } else {
-        t_score >= 0.85 && a_score >= 0.85 && !has_extra_version_marker(title, &cand.song)
-    };
-    if !pass {
         return None;
     }
-
-    let dur_bonus = if duration_ms > 0 {
-        (1.0 - (d_diff as f64 / 12_000.0).min(1.0)) * 15.0
-    } else {
-        7.5
+    let duration_difference =
+        (duration_ms > 0 && cand.duration_ms > 0).then(|| duration_ms.abs_diff(cand.duration_ms));
+    let title_score = text_similarity(title, &cand.song);
+    let artist_score = artist_similarity(artist, &cand.singer);
+    let bonus = match duration_difference {
+        Some(diff) if diff <= 8000 && title_score >= 0.55 && artist_score >= 0.5 => {
+            (1.0 - diff as f64 / 12_000.0) * 15.0
+        }
+        Some(diff) if diff <= 2500 && title_score >= 0.40 && artist_score >= 0.72 => {
+            (1.0 - diff as f64 / 12_000.0) * 15.0
+        }
+        None if title_score >= 0.85 && artist_score >= 0.85 => 0.0,
+        _ => return None,
     };
-    Some(t_score * 60.0 + a_score * 25.0 + dur_bonus)
+    Some(title_score * 60.0 + artist_score * 25.0 + bonus)
 }
 
 /// 下载后检查 LRC 内嵌的 `[ti:]` / `[ar:]` 是否与目标曲目冲突，防止上游候选元数据伪造/错挂。
@@ -338,7 +328,7 @@ pub fn verify_lrc_identity(lrc: &str, song: &Song) -> bool {
     }
     if let Some(ti) = ti {
         let ts = text_similarity(&song.title, &ti);
-        if ts < 0.4 || has_extra_version_marker(&song.title, &ti) && ts < 0.7 {
+        if ts < 0.4 || has_extra_version_marker(&song.title, &ti) {
             return false;
         }
     }
@@ -378,115 +368,98 @@ pub async fn fetch_lyrics_for_song(
     song: &Song,
     need_krc: bool,
 ) -> Result<Option<ResolvedLyrics>> {
-    let mut tried_keys = std::collections::HashSet::new();
-    let mut pools: Vec<(String, Vec<LyricCandidate>)> = Vec::new();
-
-    // 1. 精确 hash 搜索
-    match client
-        .lyric_search(&song.hash, song.duration_ms, "", song.album_audio_id, "yes")
-        .await
-    {
-        Ok(cands) => pools.push(("hash".to_string(), cands)),
-        Err(e) => {
-            pools.push(("hash-error".to_string(), Vec::new()));
-            // 不立即失败，下面还有关键词回退；把错误信息留作诊断
-            let _ = e;
-        }
-    }
-
-    // 2. 关键词回退（不带 hash，避免服务端只按 hash 返回不匹配候选）
-    let artist_first = song
+    let artist = song
         .artist
         .split(['、', '/', ',', '，'])
         .next()
-        .unwrap_or(&song.artist)
+        .unwrap_or("")
         .trim();
-    let keyword = format!("{artist_first} {}", song.title).trim().to_string();
-    if !keyword.is_empty()
-        && let Ok(cands) = client
-            .lyric_search("", song.duration_ms, &keyword, song.album_audio_id, "no")
+    let keyword = format!("{artist} {}", song.title);
+    let mut tried = std::collections::HashSet::new();
+    let mut last_error = None;
+    for (label, hash, term, man) in [
+        ("hash", song.hash.as_str(), "", "yes"),
+        ("keyword", "", keyword.trim(), "no"),
+    ] {
+        if label == "keyword" && term.is_empty() {
+            continue;
+        }
+        let candidates = match client
+            .lyric_search(hash, song.duration_ms, term, song.album_audio_id, man)
             .await
-    {
-        pools.push(("keyword".to_string(), cands));
-    }
-
-    let mut attempts = 0usize;
-    for (source_label, cands) in &pools {
-        let ranked = rank_candidates(cands, song);
-        for (score, cand) in ranked.into_iter().take(4) {
-            if attempts >= 6 {
-                break;
-            }
-            let key = format!("{}:{}", cand.id, cand.accesskey);
-            if !tried_keys.insert(key) {
+        {
+            Ok(candidates) => candidates,
+            Err(e @ Error::SsaRequired(_)) => return Err(e),
+            Err(e) => {
+                last_error = Some(e);
                 continue;
             }
-            attempts += 1;
-            // 优先请求服务端转换好的 LRC；失败再请求原始 KRC 本地解码
-            let dl = match client
-                .lyric_download(&cand.id, &cand.accesskey, "lrc")
-                .await
+        };
+        for (score, candidate) in rank_candidates(&candidates, song).into_iter().take(4) {
+            if tried.len() >= 6
+                || !tried.insert((candidate.id.clone(), candidate.accesskey.clone()))
             {
-                Ok(d) => d,
-                Err(_) => match client
-                    .lyric_download(&cand.id, &cand.accesskey, "krc")
+                continue;
+            }
+            let mut chosen = None;
+            for format in ["lrc", "krc"] {
+                match client
+                    .lyric_download(&candidate.id, &candidate.accesskey, format)
                     .await
                 {
-                    Ok(d) => d,
-                    Err(_) => continue,
-                },
-            };
-            let lrc = dl.lrc.trim().to_string();
-            if lrc.is_empty() {
-                continue;
-            }
-            if !verify_lrc_identity(&lrc, song) {
-                continue;
-            }
-            let plain_text = if dl.is_krc {
-                strip_lrc_timestamps(&lrc)
-            } else {
-                let stripped = strip_lrc_timestamps(&lrc);
-                if stripped.is_empty() {
-                    lrc.clone()
-                } else {
-                    stripped
+                    Ok(dl)
+                        if !strip_lrc_timestamps(&dl.lrc).trim().is_empty()
+                            && verify_lrc_identity(&dl.lrc, song) =>
+                    {
+                        chosen = Some(dl);
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(e @ Error::SsaRequired(_)) => return Err(e),
+                    Err(e) => last_error = Some(e),
                 }
+            }
+            let Some(dl) = chosen else {
+                continue;
             };
-            let raw_krc = if need_krc {
-                if let Some(k) = dl.raw_krc {
-                    Some(k)
-                } else if !dl.is_krc {
-                    client
-                        .lyric_download(&cand.id, &cand.accesskey, "krc")
-                        .await
-                        .ok()
-                        .and_then(|d| d.raw_krc)
-                } else {
-                    None
-                }
-            } else {
+            let lrc = dl.lrc.trim().to_owned();
+            let plain_text = strip_lrc_timestamps(&lrc);
+            let raw_krc = if !need_krc {
                 None
-            };
-            let matched_duration_ms = if cand.duration_ms > 0 {
-                cand.duration_ms
+            } else if dl.raw_krc.is_some() {
+                dl.raw_krc
             } else {
-                song.duration_ms
+                match client
+                    .lyric_download(&candidate.id, &candidate.accesskey, "krc")
+                    .await
+                {
+                    Ok(krc)
+                        if verify_lrc_identity(&krc.lrc, song)
+                            && normalize_text(&strip_lrc_timestamps(&krc.lrc))
+                                == normalize_text(&plain_text) =>
+                    {
+                        krc.raw_krc
+                    }
+                    Err(e @ Error::SsaRequired(_)) => return Err(e),
+                    _ => None,
+                }
             };
             return Ok(Some(ResolvedLyrics {
                 lrc,
                 plain_text,
                 raw_krc,
-                matched_song: cand.song.clone(),
-                matched_singer: cand.singer.clone(),
-                matched_duration_ms,
-                source_label: source_label.clone(),
+                matched_song: candidate.song.clone(),
+                matched_singer: candidate.singer.clone(),
+                matched_duration_ms: candidate.duration_ms,
+                source_label: label.to_owned(),
                 score,
             }));
         }
     }
-
-    Ok(None)
+    match last_error {
+        Some(e) => Err(e),
+        None => Ok(None),
+    }
 }
 
 pub fn lrc_parse_time_tag_ms(tag: &str) -> Option<u64> {
@@ -500,7 +473,10 @@ pub fn lrc_parse_time_tag_ms(tag: &str) -> Option<u64> {
     }
     f.truncate(3);
     let ms: u64 = f.parse().ok()?;
-    Some(min * 60_000 + sec * 1_000 + ms)
+    if sec >= 60 {
+        return None;
+    }
+    min.checked_mul(60_000)?.checked_add(sec * 1_000 + ms)
 }
 
 /// 将 KRC 文本编码为酷狗客户端通用的二进制 `.krc` 文件内容（`krc1` + 循环异或 + zlib）。
@@ -604,7 +580,18 @@ mod tests {
             &song
         ));
         assert!(verify_lrc_identity("没有头部标签的纯歌词\n第二行", &song));
-        let _ = Error::InvalidArgument("x".to_string());
+    }
+
+    #[test]
+    fn missing_candidate_duration_has_no_match_bonus() {
+        let known = cand("Paper Sky", "Fixture Band", 100_000);
+        let unknown = cand("Paper Sky", "Fixture Band", 0);
+        let score = |item: &LyricCandidate| {
+            score_candidate(item, "Paper Sky", "Fixture Band", 100_000).unwrap()
+        };
+        assert!(score(&known) > score(&unknown));
+        assert!(score_candidate(&known, "Paper Sky (Live)", "Fixture Band", 100_000).is_none());
+        assert!(!has_extra_version_marker("Deliver", "Deliver (2020)"));
     }
 
     #[test]

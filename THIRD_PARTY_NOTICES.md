@@ -39,11 +39,11 @@
 
 ## 3. Rust crate 依赖许可概览
 
-本项目通过 Cargo 依赖以下开源 crate（完整精确版本与许可证文本见各 crate 发布包及其源码目录）。按 `cargo metadata` 统计，许可证分布如下：
+本项目通过 Cargo 依赖以下开源 crate（完整精确版本与许可证文本见各 crate 发布包及其源码目录）。以下为依赖许可示例。发布流程按目标平台及锁定依赖生成 `DEPENDENCY_LICENSES.txt`，收集依赖发布包里的声明和许可文本。
 
 | 许可证（SPDX 表达式） | 代表 crate | 说明 |
 | --- | --- | --- |
-| `MIT OR Apache-2.0`（含 `MIT/Apache-2.0`、`Apache-2.0/MIT`、`Apache-2.0 OR MIT`） | tokio, reqwest, serde, serde_json, clap, ratatui, lofty, thiserror, base64, uuid 等（约 220+ 个包） | 宽松许可证，与 可与 `LicenseRef-MITNC-1.1` 项目共同分发/组合使用（各依赖保留原许可证） |
+| `MIT OR Apache-2.0`（含 `MIT/Apache-2.0`、`Apache-2.0/MIT`、`Apache-2.0 OR MIT`） | tokio, reqwest, serde, serde_json, clap, ratatui, lofty, thiserror, base64, uuid 等 | 宽松许可证，可与 `LicenseRef-MITNC-1.1` 项目共同分发/组合使用（各依赖保留原许可证） |
 | `MIT` | crossterm, ratatui-widgets, portable-pty（dev）, bytes, hyper, mio 等 | 宽松许可证 |
 | `Apache-2.0`（含 `AND ISC`、`WITH LLVM-exception` 组合） | insta（dev）, ring, sync_wrapper 等 | 宽松许可证（`ring` 为 Apache-2.0 AND ISC） |
 | `Zlib` / `MIT OR Zlib` / `0BSD OR MIT OR Apache-2.0` | foldhash, zlib-rs, miniz_oxide, bytemuck, adler2 等 | 宽松许可证 |
@@ -55,4 +55,6 @@
 | `MPL-2.0`（文件级弱 copyleft） | option-ext（dirs-sys 传递依赖）；termina（`MIT OR MPL-2.0` 可选宽松项） | `option-ext` 为未修改的依赖 crate，按 MPL-2.0 原样分发/编译 |
 | `WTFPL` | terminfo（仅 `portable-pty` dev 测试依赖，不进入发布二进制） | 公共领域风格许可 |
 
-> 注：dev-dependencies（`insta`、`portable-pty`、`vt100`、`tempfile` 等）只参与编译测试，不会链入 `neiro` 发布二进制。
+> 注：dev-dependencies（`insta`、`portable-pty`、`vt100`）只参与编译测试，不会链入 `neiro` 发布二进制。
+
+根目录 `LICENSE-MIT` 与 `LICENSE-APACHE` 是保留的历史许可文本。当前项目授权以 `LICENSE` 为准。

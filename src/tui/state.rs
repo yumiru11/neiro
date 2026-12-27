@@ -20,7 +20,12 @@ use unicode_width::UnicodeWidthStr;
 
 pub fn song_key(song: &Song) -> String {
     if !song.hash.trim().is_empty() {
-        song.hash.trim().to_ascii_lowercase()
+        format!(
+            "{}:{}:{}",
+            song.hash.trim().to_ascii_lowercase(),
+            song.album_id,
+            song.album_audio_id
+        )
     } else {
         format!(
             "mix:{}:album_audio:{}",
@@ -81,6 +86,7 @@ impl DetailTab {
 pub enum TaskStatus {
     Queued,
     Running,
+    Cancelling,
     Done,
     Failed,
     Cancelled,
@@ -91,6 +97,7 @@ impl TaskStatus {
         match self {
             Self::Queued => "排队中",
             Self::Running => "下载中",
+            Self::Cancelling => "正在取消",
             Self::Done => "已完成",
             Self::Failed => "失败",
             Self::Cancelled => "已取消",
@@ -98,7 +105,7 @@ impl TaskStatus {
     }
 
     pub const fn is_active(self) -> bool {
-        matches!(self, Self::Queued | Self::Running)
+        matches!(self, Self::Queued | Self::Running | Self::Cancelling)
     }
 }
 
@@ -140,6 +147,7 @@ pub struct ExportSettings {
     pub save_cover: bool,
     pub overwrite: bool,
     pub fallback: bool,
+    pub strict: bool,
     pub output_dir: PathBuf,
     pub bitrate: String,
 }
@@ -155,7 +163,8 @@ impl ExportSettings {
             embed_cover: cfg.embed_cover,
             save_cover: cfg.save_cover,
             overwrite: cfg.overwrite,
-            fallback: cfg.fallback,
+            fallback: cfg.fallback && !cfg.strict,
+            strict: cfg.strict,
             output_dir: cfg.output_dir.clone(),
             bitrate: cfg.bitrate.clone(),
         }
@@ -173,6 +182,7 @@ impl ExportSettings {
         ov.save_cover = self.save_cover;
         ov.overwrite = self.overwrite;
         ov.fallback = self.fallback;
+        ov.strict = self.strict && !self.fallback;
         ov.output_dir = self.output_dir.clone();
         ov
     }
@@ -206,17 +216,20 @@ impl ExportSettings {
         }
     }
 
-    pub fn cycle_quality(&mut self) {
-        const ORDER: [QualitySelection; 6] = [
-            QualitySelection::Best,
-            QualitySelection::One(Quality::Flac),
-            QualitySelection::One(Quality::High),
-            QualitySelection::One(Quality::K320),
-            QualitySelection::One(Quality::K128),
-            QualitySelection::One(Quality::Super),
-        ];
-        let pos = ORDER.iter().position(|q| *q == self.selection).unwrap_or(0);
-        self.selection = ORDER[(pos + 1) % ORDER.len()];
+    pub fn cycle_quality(&mut self, forward: bool) {
+        let count = Quality::ALL.len() + 1;
+        let index = match self.selection {
+            QualitySelection::Best => 0,
+            QualitySelection::One(quality) => {
+                Quality::ALL.iter().position(|q| *q == quality).unwrap_or(0) + 1
+            }
+        };
+        let next = (index + if forward { 1 } else { count - 1 }) % count;
+        self.selection = if next == 0 {
+            QualitySelection::Best
+        } else {
+            QualitySelection::One(Quality::ALL[next - 1])
+        };
     }
 }
 
@@ -277,7 +290,7 @@ pub enum Modal {
         cursor: usize,
         edit_dir: bool,
         dir_buf: String,
-        target_count: usize,
+        targets: Vec<Song>,
     },
     Login {
         url: String,
@@ -331,8 +344,12 @@ pub enum AppCommand {
         songs: Vec<Song>,
         overrides: JobOverrides,
     },
-    StartLogin,
-    Logout,
+    StartLogin {
+        id: u64,
+    },
+    Logout {
+        id: u64,
+    },
     RefreshAccount,
     SetMouseCapture(bool),
 }
@@ -361,10 +378,19 @@ pub enum AppEvent {
         result: Result<RgbPreview, String>,
     },
     AccountLoaded {
+        id: u64,
         result: Result<(bool, u64, crate::model::AccountVipStatus), String>,
     },
-    QrEvent(crate::api::QrEvent),
+    QrEvent {
+        id: u64,
+        event: crate::api::QrEvent,
+    },
+    LogoutFinished {
+        id: u64,
+        result: Result<(), String>,
+    },
     LoginFinished {
+        id: u64,
         result: Result<
             (
                 crate::session::PlatformSession,
@@ -514,7 +540,6 @@ pub struct App {
     /// 搜索框光标（UTF-8 字节位置，始终落在字符边界）。
     pub cursor: usize,
     pub search_generation: u64,
-    pub active_search_id: u64,
     pub current_query: String,
     pub page: u32,
     pub songs: Vec<Song>,
@@ -536,11 +561,15 @@ pub struct App {
     pub vip_label: String,
     pub account_loading: bool,
     pub login_busy: bool,
+    login_generation: u64,
+    pub(crate) account_generation: u64,
+    logout_busy: bool,
 
     pub quality_cache: HashMap<String, QualityPreview>,
     pub lyric_cache: HashMap<String, LyricPreview>,
     pub cover_cache: HashMap<String, CoverPreview>,
     pub preview_epochs: HashMap<String, u64>,
+    preview_generation: u64,
     pub preview_inflight: HashSet<String>,
     pub detail_scroll: usize,
     pub selection_changed_at: Instant,
@@ -566,7 +595,6 @@ impl App {
             search_input: String::new(),
             cursor: 0,
             search_generation: 0,
-            active_search_id: 0,
             current_query: String::new(),
             page: 1,
             songs: Vec::new(),
@@ -585,10 +613,14 @@ impl App {
             vip_label: "未登录".into(),
             account_loading: false,
             login_busy: false,
+            login_generation: 0,
+            account_generation: 0,
+            logout_busy: false,
             quality_cache: HashMap::new(),
             lyric_cache: HashMap::new(),
             cover_cache: HashMap::new(),
             preview_epochs: HashMap::new(),
+            preview_generation: 0,
             preview_inflight: HashSet::new(),
             detail_scroll: 0,
             selection_changed_at: Instant::now(),
@@ -649,12 +681,26 @@ impl App {
     /// 将歌曲加入队列并返回分配的 task id（实际后台任务由运行时随后启动）。
     pub fn enqueue_songs(&mut self, songs: Vec<Song>, ov: &JobOverrides) -> Vec<u64> {
         let mut ids = Vec::new();
+        const MAX_QUEUE: usize = 256;
         for song in songs {
+            if self.queue.len() == MAX_QUEUE {
+                if let Some(index) = self.queue.iter().position(|task| !task.status.is_active()) {
+                    self.queue.remove(index);
+                    self.queue_selected = self
+                        .queue_selected
+                        .saturating_sub(usize::from(index < self.queue_selected));
+                } else {
+                    self.status_message = "队列已满，剩余曲目未入队".into();
+                    break;
+                }
+            }
             let id = self.next_task_id();
+            let mut ov = ov.clone();
+            ov.track_no = song.track_no;
             self.queue.push(DownloadTask {
                 id,
                 song,
-                ov: ov.clone(),
+                ov,
                 status: TaskStatus::Queued,
                 stage: "等待执行".into(),
                 downloaded: 0,
@@ -675,10 +721,13 @@ impl App {
 
     pub fn cancel_task_by_id(&mut self, id: u64) -> bool {
         if let Some(task) = self.queue.iter_mut().find(|t| t.id == id) {
+            if task.status == TaskStatus::Cancelling {
+                return false;
+            }
             if task.status.is_active() {
                 task.cancel.cancel();
-                task.status = TaskStatus::Cancelled;
-                task.stage = "已取消".into();
+                task.status = TaskStatus::Cancelling;
+                task.stage = "正在取消".into();
                 return true;
             }
             // 已结束任务：从列表移除
@@ -705,8 +754,8 @@ impl App {
         for task in &mut self.queue {
             if task.status.is_active() {
                 task.cancel.cancel();
-                task.status = TaskStatus::Cancelled;
-                task.stage = "已取消".into();
+                task.status = TaskStatus::Cancelling;
+                task.stage = "正在取消".into();
             }
         }
     }
@@ -742,12 +791,31 @@ impl App {
         if !force && self.preview_inflight.contains(&key) {
             return None;
         }
-        let epoch = self
-            .preview_epochs
-            .get(&key)
-            .copied()
-            .unwrap_or(0)
-            .wrapping_add(1);
+        if self.preview_epochs.len() >= 64 {
+            self.quality_cache.clear();
+            self.lyric_cache.clear();
+            self.cover_cache.clear();
+            self.preview_epochs.clear();
+            self.preview_inflight.clear();
+        }
+        let obsolete: Vec<_> = self.preview_inflight.drain().collect();
+        for other in obsolete {
+            self.preview_epochs.remove(&other);
+            if matches!(
+                self.quality_cache.get(&other),
+                Some(QualityPreview::Loading)
+            ) {
+                self.quality_cache.remove(&other);
+            }
+            if matches!(self.lyric_cache.get(&other), Some(LyricPreview::Loading)) {
+                self.lyric_cache.remove(&other);
+            }
+            if matches!(self.cover_cache.get(&other), Some(CoverPreview::Loading)) {
+                self.cover_cache.remove(&other);
+            }
+        }
+        self.preview_generation = self.preview_generation.wrapping_add(1);
+        let epoch = self.preview_generation;
         self.preview_epochs.insert(key.clone(), epoch);
         self.preview_inflight.insert(key.clone());
         self.last_preview_key = Some(key.clone());
@@ -766,7 +834,7 @@ impl App {
 
     /// 250ms 防抖预取高亮歌曲的权益/歌词/封面。
     pub fn poll_preview_debounce(&mut self, now: Instant) -> Option<AppCommand> {
-        if self.modal.is_some() || self.current_song().is_none() {
+        if self.modal.is_some() || self.logout_busy || self.current_song().is_none() {
             return None;
         }
         if now.saturating_duration_since(self.selection_changed_at) < Duration::from_millis(250) {
@@ -807,7 +875,6 @@ impl App {
                 if id != self.search_generation {
                     return Vec::new();
                 }
-                self.active_search_id = id;
                 self.searching = false;
                 self.page = page;
                 self.current_query = query.clone();
@@ -837,10 +904,6 @@ impl App {
                         self.status_message = format!("搜索失败：{e}");
                     }
                 }
-                if self.songs.is_empty() {
-                    return Vec::new();
-                }
-                return Vec::new();
             }
             AppEvent::PrivilegeLoaded { key, epoch, result } => {
                 if self.is_epoch_current(&key, epoch) {
@@ -858,9 +921,7 @@ impl App {
                 if self.is_epoch_current(&key, epoch) {
                     let entry = match result {
                         Ok(Some(l)) => LyricPreview::Ready(l),
-                        Ok(None) => LyricPreview::NotFound(
-                            "未找到时长、歌手与版本均可信的歌词，已跳过（绝不塞错词）".into(),
-                        ),
+                        Ok(None) => LyricPreview::NotFound("没有找到匹配的歌词".into()),
                         Err(e) => LyricPreview::Error(e),
                     };
                     self.lyric_cache.insert(key.clone(), entry);
@@ -879,7 +940,10 @@ impl App {
                     self.finish_preview_if_done(&key);
                 }
             }
-            AppEvent::AccountLoaded { result } => {
+            AppEvent::AccountLoaded { id, result } => {
+                if id != self.account_generation || self.logout_busy || self.login_busy {
+                    return Vec::new();
+                }
                 self.account_loading = false;
                 match result {
                     Ok((logged_in, userid, vip)) => {
@@ -891,49 +955,58 @@ impl App {
                     }
                 }
             }
-            AppEvent::QrEvent(ev) => match ev {
-                crate::api::QrEvent::Created { url, .. } => {
-                    let matrix = crate::qr::qr_matrix(&url, 2).unwrap_or_default();
-                    self.modal = Some(Modal::Login {
-                        url,
-                        matrix,
-                        status: format!(
-                            "请使用「{}」扫码登录（token 仅保存在当前平台命名空间）",
-                            self.platform.app_name()
-                        ),
-                    });
-                }
-                crate::api::QrEvent::Status { status, message } => {
-                    if let Some(Modal::Login { status: s, .. }) = self.modal.as_mut() {
-                        *s = match status {
-                            crate::api::QrStatus::Waiting => format!("等待扫码… {message}"),
-                            crate::api::QrStatus::Scanned => {
-                                format!("已扫码，请在手机上确认… {message}")
-                            }
-                            crate::api::QrStatus::Expired => {
-                                "二维码已过期，按 r 重新生成，Esc 关闭".to_string()
-                            }
-                            crate::api::QrStatus::Success { .. } => {
-                                "登录成功，正在保存会话…".to_string()
-                            }
-                        };
+            AppEvent::QrEvent { id, event } if id == self.login_generation && self.login_busy => {
+                match event {
+                    crate::api::QrEvent::Created { url, .. } => {
+                        let matrix = crate::qr::qr_matrix(&url, 2).unwrap_or_default();
+                        self.modal = Some(Modal::Login {
+                            url,
+                            matrix,
+                            status: format!(
+                                "请使用「{}」扫码登录（token 仅保存在当前平台命名空间）",
+                                self.platform.app_name()
+                            ),
+                        });
+                    }
+                    crate::api::QrEvent::Status { status, message } => {
+                        if let Some(Modal::Login { status: s, .. }) = self.modal.as_mut() {
+                            *s = match status {
+                                crate::api::QrStatus::Waiting => format!("等待扫码… {message}"),
+                                crate::api::QrStatus::Scanned => {
+                                    format!("已扫码，请在手机上确认… {message}")
+                                }
+                                crate::api::QrStatus::Expired => {
+                                    "二维码已过期，按 r 重新生成，Esc 关闭".to_string()
+                                }
+                                crate::api::QrStatus::Success { .. } => {
+                                    "登录成功，正在保存会话…".to_string()
+                                }
+                            };
+                        }
+                    }
+                    crate::api::QrEvent::PollWarning(w) => {
+                        if let Some(Modal::Login { status: s, .. }) = self.modal.as_mut() {
+                            s.push_str(&format!("\n提示：{w}"));
+                        }
                     }
                 }
-                crate::api::QrEvent::PollWarning(w) => {
-                    if let Some(Modal::Login { status: s, .. }) = self.modal.as_mut() {
-                        s.push_str(&format!("\n提示：{w}"));
-                    }
+            }
+            AppEvent::QrEvent { .. } => {}
+            AppEvent::LoginFinished {
+                id,
+                result,
+                cancelled,
+            } => {
+                if id != self.login_generation || !self.login_busy {
+                    return Vec::new();
                 }
-            },
-            AppEvent::LoginFinished { result, cancelled } => {
                 self.login_busy = false;
                 if cancelled {
                     return Vec::new();
                 }
                 match result {
                     Ok((sess, vip)) => {
-                        self.quality_cache.clear();
-                        self.last_preview_key = None;
+                        self.invalidate_account_previews();
                         self.selection_changed_at = Instant::now();
                         self.set_account_snapshot(sess.is_logged_in(), sess.userid);
                         self.vip_label = vip
@@ -956,16 +1029,37 @@ impl App {
                     }
                 }
             }
+            AppEvent::LogoutFinished { id, result } => {
+                if id != self.account_generation {
+                    return Vec::new();
+                }
+                self.logout_busy = false;
+                match result {
+                    Ok(()) => {
+                        self.set_account_snapshot(false, 0);
+                        self.invalidate_account_previews();
+                        self.status_message = "已退出当前平台登录".into();
+                    }
+                    Err(e) => self.status_message = format!("退出登录失败：{e}"),
+                }
+            }
             AppEvent::DownloadProgress { task_id, event } => {
                 use crate::downloader::DownloadEvent;
                 if let Some(task) = self.queue.iter_mut().find(|t| t.id == task_id) {
-                    if !task.status.is_active() && matches!(task.status, TaskStatus::Cancelled) {
+                    if !task.status.is_active() || task.status == TaskStatus::Cancelling {
                         return Vec::new();
                     }
                     if task.status == TaskStatus::Queued {
                         task.status = TaskStatus::Running;
                     }
                     match event {
+                        DownloadEvent::AttemptStarted => {
+                            task.downloaded = 0;
+                            task.total = None;
+                            task.speed_bps = 0;
+                            task.quality_label.clear();
+                            task.route.clear();
+                        }
                         DownloadEvent::Stage(s) => task.stage = s,
                         DownloadEvent::QualityResolved { quality, route } => {
                             task.quality_label = quality.label().to_string();
@@ -977,7 +1071,7 @@ impl App {
                             speed_bps,
                         } => {
                             task.downloaded = downloaded;
-                            task.total = total.or(task.total);
+                            task.total = total;
                             task.speed_bps = speed_bps;
                         }
                         DownloadEvent::Warning(w) => task.warnings.push(w),
@@ -1053,7 +1147,7 @@ impl App {
             cursor: 0,
             edit_dir: false,
             dir_buf: String::new(),
-            target_count: targets.len(),
+            targets,
         });
     }
 
@@ -1116,6 +1210,11 @@ impl App {
         }
 
         let narrow = viewport.width < 80;
+        let detail_focused = if narrow {
+            self.narrow_show_detail
+        } else {
+            self.focus == FocusPane::Detail
+        };
         let mut cmds = Vec::new();
         match key.code {
             KeyCode::Esc => {
@@ -1149,24 +1248,21 @@ impl App {
                 }
             }
             KeyCode::Char('j') | KeyCode::Down => {
-                if self.focus == FocusPane::Detail && !narrow || (narrow && self.narrow_show_detail)
-                {
+                if detail_focused {
                     self.detail_scroll = self.detail_scroll.saturating_add(1);
                 } else {
                     self.move_selection(1);
                 }
             }
             KeyCode::Char('k') | KeyCode::Up => {
-                if self.focus == FocusPane::Detail && !narrow || (narrow && self.narrow_show_detail)
-                {
+                if detail_focused {
                     self.detail_scroll = self.detail_scroll.saturating_sub(1);
                 } else {
                     self.move_selection(-1);
                 }
             }
             KeyCode::PageDown => {
-                if self.focus == FocusPane::Detail && !narrow || (narrow && self.narrow_show_detail)
-                {
+                if detail_focused {
                     self.detail_scroll = self.detail_scroll.saturating_add(8);
                 } else if self.view == ViewMode::Search
                     && self.page * 30 + 30 <= 300
@@ -1182,8 +1278,7 @@ impl App {
                 }
             }
             KeyCode::PageUp => {
-                if self.focus == FocusPane::Detail && !narrow || (narrow && self.narrow_show_detail)
-                {
+                if detail_focused {
                     self.detail_scroll = self.detail_scroll.saturating_sub(8);
                 } else if self.view == ViewMode::Search
                     && self.selected == 0
@@ -1197,15 +1292,15 @@ impl App {
                 }
             }
             KeyCode::Home => {
-                if self.focus == FocusPane::Detail {
+                if detail_focused {
                     self.detail_scroll = 0;
                 } else {
                     self.move_selection_to(0);
                 }
             }
             KeyCode::End => {
-                if self.focus == FocusPane::Detail {
-                    self.detail_scroll = usize::MAX / 4;
+                if detail_focused {
+                    self.detail_scroll = self.detail_max_scroll(viewport);
                 } else {
                     let len = self.current_list_len();
                     if len > 0 {
@@ -1251,7 +1346,7 @@ impl App {
                 }
             }
             KeyCode::Char('Q') => {
-                self.settings.cycle_quality();
+                self.settings.cycle_quality(true);
                 self.status_message = format!("音质策略：{}", self.settings.quality_label());
             }
             KeyCode::Char('C') => {
@@ -1263,13 +1358,9 @@ impl App {
             }
             KeyCode::Char('L') => {
                 self.settings.embed_lyrics = !self.settings.embed_lyrics;
-                self.settings.write_lrc = self.settings.embed_lyrics;
             }
             KeyCode::Char('o') => {
                 self.settings.write_lrc = !self.settings.write_lrc;
-                if self.settings.write_lrc {
-                    self.settings.embed_lyrics = true;
-                }
             }
             KeyCode::Char('p') => {
                 self.settings.embed_cover = !self.settings.embed_cover;
@@ -1286,16 +1377,10 @@ impl App {
                 self.detail_tab = self.detail_tab.next();
                 self.detail_scroll = 0;
             }
-            KeyCode::Char('u') => {
-                self.modal = Some(Modal::Login {
-                    url: String::new(),
-                    matrix: Vec::new(),
-                    status: "正在请求二维码…".into(),
-                });
-                self.login_busy = true;
-                cmds.push(AppCommand::StartLogin);
+            KeyCode::Char('u') if !self.logout_busy => {
+                cmds.push(self.begin_login("正在请求二维码…"));
             }
-            KeyCode::Char('U') => {
+            KeyCode::Char('U') if !self.logout_busy => {
                 if self.logged_in {
                     self.modal = Some(Modal::Confirm {
                         action: ConfirmAction::Logout,
@@ -1307,8 +1392,10 @@ impl App {
                     self.status_message = "当前平台未登录，按 u 扫码登录".into();
                 }
             }
-            KeyCode::Char('r') => {
-                self.account_loading = self.logged_in;
+            KeyCode::Char('r') if !self.logout_busy => {
+                if self.search_error.is_some() && !self.current_query.is_empty() {
+                    return vec![self.start_search(self.current_query.clone(), self.page)];
+                }
                 cmds.push(AppCommand::RefreshAccount);
                 if let Some(c) = self.build_preview_command(true) {
                     cmds.push(c);
@@ -1325,7 +1412,7 @@ impl App {
                     {
                         let id = task.id;
                         self.cancel_task_by_id(id);
-                        self.status_message = "已取消该歌曲正在进行的下载".into();
+                        self.status_message = "已请求取消该歌曲的下载".into();
                     } else {
                         self.status_message =
                             "该歌曲当前没有活动下载任务（切到 2 队列视图管理）".into();
@@ -1356,7 +1443,80 @@ impl App {
             KeyCode::Char('q') => self.request_quit(),
             _ => {}
         }
+        self.update_scroll(viewport);
         cmds
+    }
+
+    fn invalidate_account_previews(&mut self) {
+        self.quality_cache.clear();
+        self.preview_epochs.clear();
+        self.preview_inflight.clear();
+        self.lyric_cache
+            .retain(|_, preview| !matches!(preview, LyricPreview::Loading));
+        self.cover_cache
+            .retain(|_, preview| !matches!(preview, CoverPreview::Loading));
+        self.last_preview_key = None;
+    }
+
+    fn begin_login(&mut self, status: &str) -> AppCommand {
+        self.login_generation = self.login_generation.wrapping_add(1);
+        self.account_generation = self.account_generation.wrapping_add(1);
+        self.account_loading = false;
+        self.login_busy = true;
+        self.modal = Some(Modal::Login {
+            url: String::new(),
+            matrix: Vec::new(),
+            status: status.into(),
+        });
+        AppCommand::StartLogin {
+            id: self.login_generation,
+        }
+    }
+
+    fn detail_max_scroll(&self, viewport: Rect) -> usize {
+        let height = compute_regions(viewport, self.view, self.narrow_show_detail)
+            .and_then(|regions| regions.detail)
+            .map_or(0, |rect| rect.height.saturating_sub(3)) as usize;
+        let lines: usize = match self.detail_tab {
+            DetailTab::Lyrics => self
+                .current_song_key()
+                .and_then(|key| self.lyric_cache.get(&key))
+                .and_then(|entry| match entry {
+                    LyricPreview::Ready(lyrics) => Some(
+                        2 + lyrics
+                            .plain_text
+                            .lines()
+                            .filter(|line| !line.trim().is_empty())
+                            .count(),
+                    ),
+                    _ => None,
+                })
+                .unwrap_or(0),
+            DetailTab::Info => 13,
+            DetailTab::Quality => {
+                return Quality::ALL
+                    .len()
+                    .saturating_sub(height.saturating_sub(5).max(1));
+            }
+            DetailTab::Cover => 0,
+        };
+        lines.saturating_sub(height)
+    }
+
+    pub(crate) fn update_scroll(&mut self, viewport: Rect) {
+        self.detail_scroll = self.detail_scroll.min(self.detail_max_scroll(viewport));
+        if let Some(list) =
+            compute_regions(viewport, self.view, self.narrow_show_detail).and_then(|r| r.list)
+        {
+            let rows = list.height.saturating_sub(3) as usize;
+            let row_height = list_row_height(self.view, rows);
+            let selected = if self.view == ViewMode::Search {
+                self.selected
+            } else {
+                self.queue_selected
+            };
+            self.list_scroll = compute_window_scroll(selected, self.list_scroll, rows / row_height);
+        }
     }
 
     fn current_list_len(&self) -> usize {
@@ -1493,8 +1653,8 @@ impl App {
                     _ => None,
                 };
                 match key.code {
-                    KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => self.modal = None,
-                    KeyCode::Char('y') | KeyCode::Enter => {
+                    KeyCode::Esc | KeyCode::Char('n' | 'N' | 'q') => self.modal = None,
+                    KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
                         self.modal = None;
                         if let Some(action) = action {
                             return self.execute_confirm(action);
@@ -1505,25 +1665,16 @@ impl App {
             }
             2 => {
                 // 扫码登录弹窗
-                let busy_login = self.login_busy;
                 match key.code {
                     KeyCode::Esc | KeyCode::Char('q') => {
                         self.modal = None;
                         self.login_busy = false;
+                        self.login_generation = self.login_generation.wrapping_add(1);
                         self.status_message = "已关闭扫码登录窗口".into();
+                        return vec![AppCommand::RefreshAccount];
                     }
-                    KeyCode::Char('r') => {
-                        self.modal = Some(Modal::Login {
-                            url: String::new(),
-                            matrix: Vec::new(),
-                            status: "正在重新请求二维码…".into(),
-                        });
-                        self.login_busy = true;
-                        return vec![AppCommand::StartLogin];
-                    }
-                    _ => {
-                        let _ = busy_login;
-                    }
+                    KeyCode::Char('r') => return vec![self.begin_login("正在重新请求二维码…")],
+                    _ => {}
                 }
             }
             1 => {
@@ -1541,31 +1692,32 @@ impl App {
                 self.should_quit = true;
             }
             ConfirmAction::Logout => {
-                self.logged_in = false;
-                self.userid = 0;
-                self.vip_label = "未登录".into();
-                self.status_message = format!("已退出 {} 登录", self.platform.app_name());
-                return vec![AppCommand::Logout];
+                self.logout_busy = true;
+                self.account_loading = false;
+                self.account_generation = self.account_generation.wrapping_add(1);
+                self.status_message = "正在退出登录…".into();
+                return vec![AppCommand::Logout {
+                    id: self.account_generation,
+                }];
             }
             ConfirmAction::CancelAll => {
                 self.cancel_all_tasks();
-                self.status_message = "已取消全部活动下载任务".into();
+                self.status_message = "已请求取消全部活动下载任务".into();
             }
         }
         Vec::new()
     }
 
     fn handle_export_modal_key(&mut self, key: KeyEvent) -> Vec<AppCommand> {
-        let mut emit_enqueue: Option<(ExportSettings, usize)> = None;
+        let mut emit_enqueue = None;
         let mut close = false;
-        let mut handle_dir_input = false;
 
         if let Some(Modal::ExportConfig {
             draft,
             cursor,
             edit_dir,
             dir_buf,
-            target_count,
+            targets,
         }) = self.modal.as_mut()
         {
             if *edit_dir {
@@ -1625,29 +1777,25 @@ impl App {
                 KeyCode::Char('i') if Modal::is_export_field_editable_dir(*cursor) => {
                     *edit_dir = true;
                     *dir_buf = draft.output_dir.display().to_string();
-                    handle_dir_input = true;
                 }
                 KeyCode::Enter => {
                     if Modal::is_export_field_editable_dir(*cursor) {
                         *edit_dir = true;
                         *dir_buf = draft.output_dir.display().to_string();
-                        handle_dir_input = true;
                     } else {
-                        emit_enqueue = Some((draft.clone(), *target_count));
+                        emit_enqueue = Some((draft.clone(), targets.clone()));
                     }
                 }
                 _ => {}
             }
         }
 
-        let _ = handle_dir_input;
         if close {
             self.modal = None;
             return Vec::new();
         }
-        if let Some((draft, _)) = emit_enqueue {
+        if let Some((draft, songs)) = emit_enqueue {
             self.modal = None;
-            let songs = self.target_songs();
             if songs.is_empty() {
                 return Vec::new();
             }
@@ -1712,7 +1860,9 @@ impl App {
                     let inner_y = list.y.saturating_add(2);
                     if ev.row >= inner_y {
                         let visible_rows = list.height.saturating_sub(3) as usize;
-                        let row_offset = (ev.row - inner_y) as usize;
+                        let row_height = list_row_height(self.view, visible_rows);
+                        let visible_rows = visible_rows / row_height;
+                        let row_offset = (ev.row - inner_y) as usize / row_height;
                         let sel = match self.view {
                             ViewMode::Search => self.selected,
                             ViewMode::Queue => self.queue_selected,
@@ -1736,8 +1886,8 @@ impl App {
                     self.input_mode = false;
                     self.focus = FocusPane::Detail;
                     // 标签栏位于详情外框第一行内部（y == det.y + 1）或紧凑模式首行
-                    let tab_y = if det.height >= 5 { det.y + 1 } else { det.y };
-                    if ev.row == tab_y && det.width > 0 {
+                    let tab_y = det.y.saturating_add(1);
+                    if ev.row == tab_y && det.height >= 6 && det.width > 0 {
                         let inner_w = det.width.saturating_sub(2);
                         if inner_w > 0 {
                             let tab_area = Rect::new(det.x + 1, tab_y, inner_w, 1);
@@ -1767,14 +1917,15 @@ pub fn compute_window_scroll(selected: usize, stored: usize, visible: usize) -> 
     if visible == 0 {
         return selected;
     }
-    let max_start = selected.saturating_sub(visible - 1);
-    let mut s = stored.min(max_start);
-    if selected < s {
-        s = selected;
-    } else if selected >= s.saturating_add(visible) {
-        s = max_start;
+    stored.clamp(selected.saturating_sub(visible - 1), selected)
+}
+
+pub(crate) fn list_row_height(view: ViewMode, rows: usize) -> usize {
+    if view == ViewMode::Queue && rows >= 12 {
+        2
+    } else {
+        1
     }
-    s
 }
 
 /// 详情面板 4 个标签页的精确点击/渲染矩形（宽度均分，余数留给末尾段）。
@@ -1807,15 +1958,7 @@ fn cycle_export_field(draft: &mut ExportSettings, field: usize, dir: i32) {
                 (OutputFormat::Flac, false) => OutputFormat::Mp3,
             };
         }
-        1 => {
-            if forward {
-                draft.cycle_quality();
-            } else {
-                for _ in 0..5 {
-                    draft.cycle_quality();
-                }
-            }
-        }
+        1 => draft.cycle_quality(forward),
         2 => {
             draft.channels = match draft.channels {
                 ChannelMode::Source => ChannelMode::Stereo,
@@ -1824,15 +1967,9 @@ fn cycle_export_field(draft: &mut ExportSettings, field: usize, dir: i32) {
         }
         3 => {
             draft.embed_lyrics = !draft.embed_lyrics;
-            if draft.embed_lyrics {
-                draft.write_lrc = true;
-            }
         }
         4 => {
             draft.write_lrc = !draft.write_lrc;
-            if draft.write_lrc {
-                draft.embed_lyrics = true;
-            }
         }
         5 => draft.embed_cover = !draft.embed_cover,
         6 => draft.save_cover = !draft.save_cover,
@@ -2022,6 +2159,46 @@ mod tests {
     }
 
     #[test]
+    fn old_login_events_cannot_cancel_or_reopen_a_new_login() {
+        let mut app = App::new(&AppConfig::default());
+        let viewport = Rect::new(0, 0, 100, 25);
+        app.handle_key(key('u'), viewport);
+        let old = app.login_generation;
+        app.handle_key(key('r'), viewport);
+        let current = app.login_generation;
+        assert_ne!(old, current);
+        app.apply_event(AppEvent::LoginFinished {
+            id: old,
+            result: Err("已取消".into()),
+            cancelled: true,
+        });
+        assert!(app.login_busy);
+        app.handle_key(KeyCode::Esc.into(), viewport);
+        app.apply_event(AppEvent::QrEvent {
+            id: current,
+            event: crate::api::QrEvent::Created {
+                key: "fixture".into(),
+                url: "https://example.invalid/qr".into(),
+            },
+        });
+        assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn confirmation_keeps_the_original_download_targets() {
+        let mut app = App::new(&AppConfig::default());
+        let viewport = Rect::new(0, 0, 100, 25);
+        app.songs = sample_songs(2);
+        let expected = app.songs[0].clone();
+        app.open_export_modal();
+        app.songs.remove(0);
+        let commands = app.handle_key(KeyCode::Enter.into(), viewport);
+        assert!(
+            matches!(&commands[..], [AppCommand::Enqueue { songs, .. }] if songs == &[expected])
+        );
+    }
+
+    #[test]
     fn narrow_layout_regions_never_overlap_or_panic() {
         for (w, h) in [
             (39, 20),
@@ -2039,7 +2216,34 @@ mod tests {
                     if w < 40 || h < 10 {
                         assert!(r.is_none());
                     } else {
-                        assert!(r.is_some());
+                        let r = r.unwrap();
+                        let occupied = [
+                            Some(r.header),
+                            r.search_box,
+                            r.list,
+                            r.detail,
+                            Some(r.export_bar),
+                            Some(r.status_bar),
+                        ];
+                        for (i, a) in occupied.iter().enumerate() {
+                            let Some(a) = a else {
+                                continue;
+                            };
+                            if a.width == 0 || a.height == 0 {
+                                continue;
+                            }
+                            for b in occupied.iter().skip(i + 1).flatten() {
+                                if b.width == 0 || b.height == 0 {
+                                    continue;
+                                }
+                                assert!(
+                                    a.right() <= b.x
+                                        || b.right() <= a.x
+                                        || a.bottom() <= b.y
+                                        || b.bottom() <= a.y
+                                );
+                            }
+                        }
                     }
                 }
             }

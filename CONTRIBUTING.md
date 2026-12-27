@@ -28,11 +28,11 @@ cargo test --all-targets
 
 | 测试目标 | 覆盖范围 |
 | --- | --- |
-| `src/**` 内单元测试（35 个） | 签名/加密、会话隔离、歌词选优与 `[ti]/[ar]` 校验、音质与导出规则、封面模板、TUI 纯状态机 |
-| `tests/export_pipeline.rs`（12 个） | mock 服务端到端下载导出：零二次转码字节一致、假无损/试听/`hash_offset`/低码率/静默降档拦截、备用源回退、HTML magic 拦截、卡顿取消、5.1 下混与 WebP→PNG |
-| `tests/cli_e2e.rs`（5 个） | `CARGO_BIN_EXE_neiro` 真实子进程：搜索 JSON/签名、按索引/hash 下载、dry-run、登录隔离与 `0600`/`0700` 权限、token 零泄露、覆盖失败保留旧文件 |
-| `tests/tui_render.rs`（7 个 + 11 快照） | `ratatui::backend::TestBackend` 快照（宽/中/窄/极小尺寸、各弹窗）、Nerd Font Off 无私用区扫描、Esc 优先级、鼠标命中、防抖与过期事件丢弃 |
-| `tests/tui_pty.rs`（2 个） | `portable-pty` + `vt100` 真实伪终端驱动编译后的二进制：中文括号粘贴搜索、预览、入队下载落盘校验、`SIGWINCH` 缩放、`q`/`SIGTERM` 退出后 alternate screen/括号粘贴/光标恢复与 `stty` `icanon`/`echo` 恢复 |
+| `src/**` 内单元测试 | 签名/加密、会话隔离、歌词选优与 `[ti]/[ar]` 校验、音质与导出规则、封面模板、TUI 纯状态机 |
+| `tests/export_pipeline.rs` | mock 服务端到端下载导出：零二次转码字节一致、假无损/试听/`hash_offset`/低码率/静默降档拦截、备用源回退、HTML magic 拦截、卡顿取消、5.1 下混与 WebP→PNG |
+| `tests/cli_e2e.rs` | `CARGO_BIN_EXE_neiro` 真实子进程：搜索 JSON/签名、按索引/hash 下载、dry-run、登录隔离与 `0600`/`0700` 权限、常见输出脱敏、覆盖失败保留旧文件 |
+| `tests/tui_render.rs` | `ratatui::backend::TestBackend` 快照（宽/中/窄/极小尺寸、各弹窗）、Nerd Font Off 无私用区扫描、Esc 优先级、鼠标命中、防抖与过期事件丢弃 |
+| `tests/tui_pty.rs` | `portable-pty` + `vt100` 真实伪终端驱动编译后的二进制：中文括号粘贴搜索、预览、入队下载落盘校验、`SIGWINCH` 缩放、`q`/`SIGTERM` 退出后 alternate screen/括号粘贴/光标恢复与 `stty` `icanon`/`echo` 恢复 |
 
 更新 `insta` 快照时请显式执行并**人工审阅** `.snap` 差异：
 
@@ -44,8 +44,8 @@ INSTA_UPDATE=always cargo test --test tui_render
 
 1. 不实现 `.kgm/.kgma` 解密，不绕过 VIP/付费墙，不自动签到“领 VIP”。
 2. 取链固定 `IsFreePart=0`，拒绝 `hash_offset` 与过短试听；不伪造 `sid/edt` 等风控参数；遇 `ssa-code`/`20028` 明确报 `SsaRequired`。
-3. 有损源绝不以 `.flac` 导出；导出后 `ffprobe` 复核并在 `AUDIO_QUALITY` 如实标注真实编码。
-4. `--nerd-font off` 下任何界面、弹窗、错误提示均不得出现 Unicode 私用区（U+E000–U+F8FF 等）字符。
+3. 通过 `ffprobe` 验证源编码和转码产物。`AUDIO_QUALITY` 记录输出文件的探测结果。
+4. `--nerd-font off` 为应用内置图标提供普通 Unicode 或 ASCII 回退。
 5. 公开 API、模块与错误类型请补充中文 doc comment；错误信息不得泄露 token 或完整签名 URL。
 
 ## 发布流程
@@ -54,7 +54,7 @@ INSTA_UPDATE=always cargo test --test tui_render
 
 1. 更新 `Cargo.toml` 的 `version` 与 `CHANGELOG.md` 中对应版本条目（日期使用 `YYYY-MM-DD`）。
 2. 提交后创建并推送标签：`git tag v0.1.0 && git push origin v0.1.0`；预发布使用 `v0.2.0-rc.1` 这类带连字符后缀的标签，会自动标记为 prerelease。
-3. `.github/workflows/release.yml` 会校验标签与 `Cargo.toml` 版本一致，在 `ubuntu-24.04` / `ubuntu-24.04-arm` 原生 runner 上构建 `x86_64` 与 `aarch64` 二进制，并使用 `nfpm` 生成 `.deb`、`.rpm`、`.pkg.tar.zst` 与 `SHA256SUMS` 后统一发布 Release。
+3. `.github/workflows/release.yml` 会在构建前检查 CI 并校验标签与 `Cargo.toml` 版本一致，在 `ubuntu-24.04` / `ubuntu-24.04-arm` 原生 runner 上构建 `x86_64` 与 `aarch64` 二进制，并使用 `nfpm` 生成 `.deb`、`.rpm`、`.pkg.tar.zst` 与 `SHA256SUMS` 后统一发布 Release。
 4. Release 资产使用不含版本号的稳定文件名（如 `neiro-x86_64-unknown-linux-gnu.deb`），方便 README 通过 `/releases/latest/download/` 引用最新版本；Release 正文由 `CHANGELOG.md` 对应章节与 GitHub 自动生成的 release notes 组成。
 
 ## Commit 与 PR 规范

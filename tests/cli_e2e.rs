@@ -107,21 +107,23 @@ async fn run_neiro(
     extra_env: Vec<(String, String)>,
     cwd: &Path,
 ) -> std::process::Output {
-    let cwd = cwd.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_neiro"));
-        cmd.args(&args)
-            .current_dir(&cwd)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        for (k, v) in extra_env {
-            cmd.env(k, v);
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_neiro"));
+    cmd.kill_on_drop(true)
+        .args(&args)
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    for (key, _) in std::env::vars_os() {
+        if common::is_test_env_override(&key) {
+            cmd.env_remove(key);
         }
-        cmd.output().expect("执行 neiro 子进程")
-    })
-    .await
-    .expect("join 子进程任务")
+    }
+    cmd.envs(extra_env);
+    tokio::time::timeout(std::time::Duration::from_secs(45), cmd.output())
+        .await
+        .expect("neiro 子进程超时")
+        .expect("执行 neiro 子进程")
 }
 
 fn envs_for(dir: &Path, session: &Path) -> Vec<(String, String)> {
@@ -139,7 +141,7 @@ fn envs_for(dir: &Path, session: &Path) -> Vec<(String, String)> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn search_json_signatures_and_appid_match_platform() {
+async fn search_json_includes_hashes_and_signed_requests_use_platform_appid() {
     let server = spawn_cli_mock(two_songs()).await;
     let dir = TempDir::new().unwrap();
     let session = dir.path().join("sess/session.json");

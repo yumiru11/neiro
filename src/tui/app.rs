@@ -5,7 +5,7 @@ use crate::config::AppConfig;
 use crate::error::{Error, Result};
 use crate::session::SessionStore;
 use crate::tui::state::{App, AppCommand, AppEvent};
-use crate::tui::term::{TerminalGuard, emergency_restore_terminal};
+use crate::tui::term::TerminalGuard;
 use crate::tui::ui;
 use crate::tui::worker::WorkerContext;
 use crossterm::event::{Event, EventStream};
@@ -17,7 +17,7 @@ use std::io::Stdout;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::sync::mpsc::{Receiver, Sender, channel};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -51,25 +51,19 @@ impl LoopRuntime {
                     }
                 }
             }
-            AppCommand::StartLogin => {
+            AppCommand::StartLogin { id } => {
                 if let Some(old) = self.login_cancel.take() {
                     old.cancel();
                 }
                 let token = CancellationToken::new();
                 self.login_cancel = Some(token.clone());
-                self.workers.spawn_login(token);
+                self.workers.spawn_login(id, token);
             }
-            AppCommand::Logout => {
-                self.workers.spawn_logout();
-                app.quality_cache.clear();
-                app.last_preview_key = None;
-                if let Some(cmd) = app.build_preview_command(true) {
-                    self.execute(cmd, app, guard);
-                }
-            }
+            AppCommand::Logout { id } => self.workers.spawn_logout(id),
             AppCommand::RefreshAccount => {
+                app.account_generation = app.account_generation.wrapping_add(1);
                 app.account_loading = app.logged_in;
-                self.workers.spawn_account_refresh();
+                self.workers.spawn_account_refresh(app.account_generation);
             }
             AppCommand::SetMouseCapture(on) => {
                 guard.set_mouse_capture(on);
@@ -77,12 +71,23 @@ impl LoopRuntime {
         }
     }
 
-    fn cleanup(&mut self) {
+    async fn cleanup(&mut self, rx: &mut Receiver<AppEvent>) {
         if let Some(tok) = self.login_cancel.take() {
             tok.cancel();
         }
-        for t in &self.signal_tasks {
-            t.abort();
+        self.workers.cancel_requests();
+        rx.close();
+        for task in &self.signal_tasks {
+            task.abort();
+        }
+        let tasks = &mut self.workers.tasks;
+        if tokio::time::timeout(Duration::from_secs(5), async {
+            while tasks.join_next().await.is_some() {}
+        })
+        .await
+        .is_err()
+        {
+            tasks.shutdown().await;
         }
     }
 }
@@ -94,7 +99,15 @@ pub async fn run_tui(
 ) -> Result<()> {
     let session = Arc::new(SessionStore::open(session_path)?);
     let client = Arc::new(KugouClient::new(cfg.clone(), cfg.platform, session)?);
-    let (tx, rx) = unbounded_channel::<AppEvent>();
+    run_with_client(client, initial_query).await
+}
+
+pub(crate) async fn run_with_client(
+    client: Arc<KugouClient>,
+    initial_query: Option<String>,
+) -> Result<()> {
+    let cfg = client.cfg.clone();
+    let (tx, rx) = channel::<AppEvent>(128);
 
     let (mut guard, mut terminal) = TerminalGuard::setup(false)?;
     let run_result = run_loop_inner(
@@ -111,21 +124,20 @@ pub async fn run_tui(
     // 无论正常退出还是中途出错，都先离开 raw/alternate screen 再恢复光标。
     drop(terminal);
     guard.restore();
-    emergency_restore_terminal();
     run_result
 }
 
 async fn run_loop_inner(
     cfg: AppConfig,
     client: Arc<KugouClient>,
-    tx: tokio::sync::mpsc::UnboundedSender<AppEvent>,
-    mut rx: UnboundedReceiver<AppEvent>,
+    tx: Sender<AppEvent>,
+    mut rx: Receiver<AppEvent>,
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     guard: &mut TerminalGuard,
     initial_query: Option<String>,
 ) -> Result<()> {
     let mut app = App::new(&cfg);
-    if let Ok(snap) = client.session.snapshot(client.platform()) {
+    if let Some(snap) = client.session.existing(client.platform())? {
         app.set_account_snapshot(snap.is_logged_in(), snap.userid);
     }
 
@@ -163,7 +175,7 @@ async fn run_loop_inner(
     if app.logged_in {
         app.account_loading = true;
     }
-    rt.workers.spawn_account_refresh();
+    rt.workers.spawn_account_refresh(app.account_generation);
 
     if let Some(q) = initial_query.filter(|s| !s.trim().is_empty()) {
         app.search_input = q.trim().to_string();
@@ -195,6 +207,7 @@ async fn run_loop_inner(
                 dirty = true;
             }
             if dirty {
+                app.update_scroll(viewport);
                 terminal
                     .draw(|f| ui::render(f, &app))
                     .map_err(|e| Error::Io {
@@ -238,7 +251,8 @@ async fn run_loop_inner(
                     match ev {
                         Some(first) => {
                             let mut cmds = app.apply_event(first);
-                            while let Ok(next) = rx.try_recv() {
+                            for _ in 0..31 {
+                                let Ok(next) = rx.try_recv() else { break; };
                                 cmds.extend(app.apply_event(next));
                             }
                             for c in cmds {
@@ -249,11 +263,18 @@ async fn run_loop_inner(
                         None => { /* worker 通道关闭通常只在退出阶段 */ }
                     }
                 }
+                result = rt.workers.tasks.join_next(), if !rt.workers.tasks.is_empty() => {
+                    if matches!(result, Some(Err(_))) {
+                        app.status_message = "后台任务异常退出".into();
+                        dirty = true;
+                    }
+                }
                 _ = ticker.tick() => {
                     app.spinner_tick = app.spinner_tick.wrapping_add(1);
-                    dirty = true;
+                    dirty |= app.searching || app.login_busy || app.account_loading
+                        || app.active_task_count() > 0 || !app.preview_inflight.is_empty();
                 }
-                _ = sig_rx.recv() => {
+                Some(()) = sig_rx.recv() => {
                     app.handle_interrupt();
                     dirty = true;
                 }
@@ -268,6 +289,7 @@ async fn run_loop_inner(
     }
     .await;
 
-    rt.cleanup();
+    app.cancel_all_tasks();
+    rt.cleanup(&mut rx).await;
     loop_res
 }

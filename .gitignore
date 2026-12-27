@@ -19,7 +19,8 @@ session*.json
 *.kgm
 *.kgma
 *.part
-.kgdl-*
+.neiro-*
+session*.json.lock
 qr.png
 *.snap.new
 .DS_Store

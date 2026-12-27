@@ -1,4 +1,4 @@
-//! 终端进入/恢复守卫：Drop 与 panic hook 双重兜底，确保 raw mode、alternate screen、
+//! 终端进入/恢复守卫：通过 Drop 尽力恢复终端，确保 raw mode、alternate screen、
 //! bracketed paste、鼠标捕获与光标在各步独立 best-effort 恢复。
 
 use crate::error::{Error, Result};
@@ -13,10 +13,6 @@ use crossterm::terminal::{
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use std::io::{self, IsTerminal, Stdout, Write};
-use std::panic;
-use std::sync::Once;
-
-static PANIC_HOOK_ONCE: Once = Once::new();
 
 /// 直接向真实 stdout 尽力恢复终端状态（各指令独立执行，单步失败不影响后续步骤）。
 pub fn emergency_restore_terminal() {
@@ -27,16 +23,6 @@ pub fn emergency_restore_terminal() {
     let _ = execute!(out, DisableBracketedPaste);
     let _ = execute!(out, cursor::Show);
     let _ = out.flush();
-}
-
-fn install_panic_hook() {
-    PANIC_HOOK_ONCE.call_once(|| {
-        let prev = panic::take_hook();
-        panic::set_hook(Box::new(move |info| {
-            emergency_restore_terminal();
-            prev(info);
-        }));
-    });
 }
 
 pub struct TerminalGuard {
@@ -61,7 +47,6 @@ impl TerminalGuard {
                 "TUI 需要在交互式终端（TTY）中运行；非交互环境请使用 search / download 等 CLI 子命令".into(),
             ));
         }
-        install_panic_hook();
         enable_raw_mode().map_err(|e| Error::Io {
             path: "<stdin raw-mode>".into(),
             source: e,

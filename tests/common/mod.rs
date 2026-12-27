@@ -12,7 +12,7 @@ use neiro::session::SessionStore;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -149,7 +149,11 @@ where
                     set.abort_all();
                     break;
                 }
-                _ = set.join_next(), if !set.is_empty() => {}
+                joined = set.join_next(), if !set.is_empty() => {
+                    if let Some(Err(e)) = joined {
+                        eprintln!("mock 连接处理异常：{e}");
+                    }
+                }
                 accepted = listener.accept() => {
                     let Ok((stream, _)) = accepted else { continue };
                     let reqs = requests_loop.clone();
@@ -239,7 +243,10 @@ async fn handle_conn(
         body,
     };
     requests.lock().unwrap().push(req.clone());
-    let resp = handler(&req);
+    let resp = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(&req)))
+        .unwrap_or_else(|_| {
+            MockResponse::bytes(500, "text/plain", b"mock handler panicked".to_vec())
+        });
 
     let reason = match resp.status {
         200 => "OK",
@@ -299,6 +306,7 @@ pub fn mock_client_with(
         api_timeout_secs: 8,
         body_idle_timeout_secs: 5,
         retries: 0,
+        proxy: Some(String::new()),
         concurrency: 2,
         ..AppConfig::default()
     };
@@ -324,11 +332,10 @@ pub fn mock_client(server: &MockServer, dir: &Path, format: OutputFormat) -> Kug
 }
 
 pub struct MediaSamples {
-    pub dir: PathBuf,
+    _dir: tempfile::TempDir,
     pub mp3_128: PathBuf,
     pub mp3_320: PathBuf,
     pub flac: PathBuf,
-    pub ogg: PathBuf,
     pub flac_51: PathBuf,
     pub cover_png: PathBuf,
     pub cover_jpg: PathBuf,
@@ -341,127 +348,119 @@ impl MediaSamples {
     }
 }
 
-pub fn media_samples() -> &'static MediaSamples {
-    static SAMPLES: OnceLock<MediaSamples> = OnceLock::new();
-    SAMPLES.get_or_init(|| {
-        let tmp = tempfile::tempdir().expect("tempdir for samples");
-        let dir = tmp.keep();
-        let mp3_128 = dir.join("s128.mp3");
-        let mp3_320 = dir.join("s320.mp3");
-        let flac = dir.join("s.flac");
-        let ogg = dir.join("s.ogg");
-        let flac_51 = dir.join("s51.flac");
-        let cover_png = dir.join("cover.png");
-        let cover_jpg = dir.join("cover.jpg");
-        let cover_webp = dir.join("cover.webp");
+pub fn media_samples() -> MediaSamples {
+    let tmp = tempfile::tempdir().expect("tempdir for samples");
+    let dir = tmp.path();
+    let mp3_128 = dir.join("s128.mp3");
+    let mp3_320 = dir.join("s320.mp3");
+    let flac = dir.join("s.flac");
+    let flac_51 = dir.join("s51.flac");
+    let cover_png = dir.join("cover.png");
+    let cover_jpg = dir.join("cover.jpg");
+    let cover_webp = dir.join("cover.webp");
 
-        run_ffmpeg(&[
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:duration=10",
-            "-ar",
-            "44100",
-            "-c:a",
-            "libmp3lame",
-            "-b:a",
-            "128k",
-            mp3_128.to_str().unwrap(),
-        ]);
-        run_ffmpeg(&[
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=660:duration=10",
-            "-ar",
-            "44100",
-            "-c:a",
-            "libmp3lame",
-            "-b:a",
-            "320k",
-            mp3_320.to_str().unwrap(),
-        ]);
-        run_ffmpeg(&[
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=880:duration=10",
-            "-ar",
-            "44100",
-            "-c:a",
-            "flac",
-            flac.to_str().unwrap(),
-        ]);
-        run_ffmpeg(&[
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=550:duration=10",
-            "-ar",
-            "44100",
-            "-c:a",
-            "libvorbis",
-            "-q:a",
-            "5",
-            ogg.to_str().unwrap(),
-        ]);
-        run_ffmpeg(&[
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=330:duration=10",
-            "-ac",
-            "6",
-            "-c:a",
-            "flac",
-            flac_51.to_str().unwrap(),
-        ]);
+    run_ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=10",
+        "-ar",
+        "44100",
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        "128k",
+        mp3_128.to_str().unwrap(),
+    ]);
+    run_ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=660:duration=10",
+        "-ar",
+        "44100",
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        "320k",
+        mp3_320.to_str().unwrap(),
+    ]);
+    run_ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=880:duration=10",
+        "-ar",
+        "44100",
+        "-c:a",
+        "flac",
+        flac.to_str().unwrap(),
+    ]);
+    run_ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=330:duration=10",
+        "-ac",
+        "6",
+        "-c:a",
+        "flac",
+        flac_51.to_str().unwrap(),
+    ]);
 
-        let mut img = image::RgbImage::new(120, 80);
-        for y in 0..80u32 {
-            for x in 0..120u32 {
-                img.put_pixel(
-                    x,
-                    y,
-                    image::Rgb([
-                        ((x * 2) % 255) as u8,
-                        ((y * 3) % 255) as u8,
-                        ((x + y) % 255) as u8,
-                    ]),
-                );
-            }
+    let mut img = image::RgbImage::new(120, 80);
+    for y in 0..80u32 {
+        for x in 0..120u32 {
+            img.put_pixel(
+                x,
+                y,
+                image::Rgb([
+                    ((x * 2) % 255) as u8,
+                    ((y * 3) % 255) as u8,
+                    ((x + y) % 255) as u8,
+                ]),
+            );
         }
-        let mut png_buf = std::io::Cursor::new(Vec::new());
-        img.write_to(&mut png_buf, image::ImageFormat::Png).unwrap();
-        std::fs::write(&cover_png, png_buf.into_inner()).unwrap();
-        let mut jpg_buf = std::io::Cursor::new(Vec::new());
-        img.write_to(&mut jpg_buf, image::ImageFormat::Jpeg)
-            .unwrap();
-        std::fs::write(&cover_jpg, jpg_buf.into_inner()).unwrap();
-        run_ffmpeg(&[
-            "-i",
-            cover_png.to_str().unwrap(),
-            "-c:v",
-            "libwebp",
-            cover_webp.to_str().unwrap(),
-        ]);
+    }
+    let mut png_buf = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png_buf, image::ImageFormat::Png).unwrap();
+    std::fs::write(&cover_png, png_buf.into_inner()).unwrap();
+    let mut jpg_buf = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut jpg_buf, image::ImageFormat::Jpeg)
+        .unwrap();
+    std::fs::write(&cover_jpg, jpg_buf.into_inner()).unwrap();
+    run_ffmpeg(&[
+        "-i",
+        cover_png.to_str().unwrap(),
+        "-c:v",
+        "libwebp",
+        cover_webp.to_str().unwrap(),
+    ]);
 
-        MediaSamples {
-            dir,
-            mp3_128,
-            mp3_320,
-            flac,
-            ogg,
-            flac_51,
-            cover_png,
-            cover_jpg,
-            cover_webp,
-        }
-    })
+    MediaSamples {
+        _dir: tmp,
+        mp3_128,
+        mp3_320,
+        flac,
+        flac_51,
+        cover_png,
+        cover_jpg,
+        cover_webp,
+    }
+}
+
+pub fn is_test_env_override(key: &std::ffi::OsStr) -> bool {
+    let key = key.to_string_lossy().to_ascii_uppercase();
+    key.starts_with("NEIRO_")
+        || matches!(
+            key.as_str(),
+            "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" | "NO_PROXY"
+        )
 }
 
 fn run_ffmpeg(args: &[&str]) {
-    let out = std::process::Command::new("ffmpeg")
+    let out = std::process::Command::new("timeout")
+        .args(["-k", "2s", "30s", "ffmpeg", "-nostdin"])
         .arg("-y")
         .arg("-v")
         .arg("error")
@@ -503,6 +502,7 @@ pub fn sample_song(
         album_audio_id: 32_100_650,
         mix_song_id: 32_100_650,
         duration_ms,
+        track_no: None,
         cover_url: None,
         privilege: Some(0),
         sizes: BTreeMap::new(),
@@ -661,7 +661,8 @@ pub fn tag_texts(tag: &lofty::tag::Tag) -> Vec<&str> {
 
 /// 用独立工具 ffprobe 读取容器/标签层键值，避免自定义键在 lofty 通用 Tag 映射中被折叠到内部余量。
 pub fn ffprobe_tags(path: &Path) -> BTreeMap<String, String> {
-    let out = std::process::Command::new("ffprobe")
+    let out = std::process::Command::new("timeout")
+        .args(["-k", "2s", "30s", "ffprobe"])
         .args([
             "-v",
             "error",

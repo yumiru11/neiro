@@ -1,19 +1,11 @@
 //! 下载队列与单任务下载导出流水线。
 //!
-//! 可靠性设计：
-//! - 分阶段超时：连接/响应头超时 + body **空闲超时**（持续传输大文件不会被总时长一刀切）；
-//! - 主 URL 失败自动尝试 `backupUrl`；403/超时可重试有限次数；
-//! - 所有临时文件放在目标目录同分区（保证 `rename` 原子生效），`Drop` 守卫在取消/报错/提前返回时
-//!   一律清理残留临时文件；
-//! - 歌词与封面并发拉取但不阻塞主下载；二者失败只产生告警，不影响音频落盘；
-//! - 任务取消通过 `CancellationToken` 传递至 HTTP 流读取与 ffmpeg 子进程（立即 kill）。
+//! 候选规划、媒体传输和输出提交各自处理失败。取消信号在提交前生效。
 
 use crate::api::KugouClient;
 use crate::config::{AppConfig, ChannelMode, OutputFormat};
 use crate::error::{Error, Result};
-use crate::export::{
-    build_export_plan, build_target_path, finalize_export, looks_like_audio_magic, probe_audio,
-};
+use crate::export::{build_export_plan, finalize_export, looks_like_audio_magic, probe_audio};
 use crate::lyric::fetch_lyrics_for_song;
 use crate::metadata::{self, CoverData};
 use crate::model::{AccountVipStatus, ResolvedLyrics, Song};
@@ -28,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone)]
 pub enum DownloadEvent {
+    AttemptStarted,
     Stage(String),
     QualityResolved {
         quality: Quality,
@@ -102,19 +95,96 @@ impl JobOverrides {
     }
 }
 
-struct TempFileGuard {
-    path: PathBuf,
-}
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
 pub type ProgressFn = dyn Fn(DownloadEvent) + Send + Sync;
 
-/// 单首歌曲完整流程：预检 -> 候选直链 -> 并发下载/歌词/封面 -> 校验 -> 转码/标签 -> 原子导出。
+#[derive(Debug)]
+pub(crate) struct Candidate {
+    pub quality: Quality,
+    pub hash: String,
+    pub alternate_encoding: bool,
+}
+
+pub(crate) async fn plan_candidates(
+    client: &KugouClient,
+    song: &Song,
+    selection: QualitySelection,
+    cfg: &AppConfig,
+    membership: Option<&AccountVipStatus>,
+) -> Result<(Vec<Candidate>, Vec<String>)> {
+    let mut warnings = Vec::new();
+    let accesses = match client.privilege(song, membership).await {
+        Ok(accesses) => accesses,
+        Err(e @ (Error::SsaRequired(_) | Error::AuthExpired(_))) => return Err(e),
+        Err(e) => {
+            warnings.push(format!("权益预检暂不可用：{e}"));
+            Vec::new()
+        }
+    };
+    let qualities = candidate_qualities(selection, cfg);
+    let mut enriched = song.clone();
+    if qualities.iter().any(|q| {
+        song.hash_for(q.as_param()).is_none()
+            && !accesses
+                .iter()
+                .any(|a| a.quality == *q && !a.hash.is_empty())
+    }) {
+        match client.enrich_kmr(std::slice::from_mut(&mut enriched)).await {
+            Ok(_) => {}
+            Err(e @ (Error::SsaRequired(_) | Error::AuthExpired(_))) => return Err(e),
+            Err(e) => warnings.push(format!("无法补全资源信息：{e}")),
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut candidates = Vec::new();
+    for quality in qualities {
+        let access = accesses.iter().find(|a| a.quality == quality);
+        if cfg.format == OutputFormat::Flac
+            && matches!(quality, Quality::K128 | Quality::K320)
+            && access.is_none_or(|a| {
+                a.extname.eq_ignore_ascii_case("mp3") || a.extname.eq_ignore_ascii_case("ogg")
+            })
+        {
+            continue;
+        }
+        let best_hash = enriched.hash_for(quality.as_param());
+        let access_hash = access.map(|a| a.hash.as_str());
+        let alternate = match quality {
+            Quality::K128 => Some("ogg_128"),
+            Quality::K320 => Some("ogg_320"),
+            _ => None,
+        };
+        let fallback = [
+            access.and_then(|a| a.alt_hash.as_deref()),
+            alternate.and_then(|key| enriched.hash_for(key)),
+        ];
+        for (hash, alternate_encoding) in [(best_hash, false), (access_hash, false)]
+            .into_iter()
+            .chain(
+                fallback
+                    .into_iter()
+                    .filter(|_| cfg.format != OutputFormat::Flac)
+                    .map(|h| (h, true)),
+            )
+        {
+            if let Some(hash) = hash.filter(|h| !h.trim().is_empty())
+                && seen.insert((quality, hash.to_ascii_lowercase()))
+            {
+                candidates.push(Candidate {
+                    quality,
+                    hash: hash.to_owned(),
+                    alternate_encoding,
+                });
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return Err(Error::DownloadFailed(
+            "没有与所选音质和输出格式匹配的候选资源".into(),
+        ));
+    }
+    Ok((candidates, warnings))
+}
+
 pub async fn download_one(
     client: &KugouClient,
     song: &Song,
@@ -122,253 +192,159 @@ pub async fn download_one(
     progress: &ProgressFn,
     cancel: &CancellationToken,
 ) -> Result<crate::model::ExportOutcome> {
-    let job_cfg = ov.effective_config(&client.cfg);
+    let cfg = ov.effective_config(&client.cfg);
     let selection = ov.selection;
-
     progress(DownloadEvent::Stage("音质权益预检".into()));
-    let accesses = match tokio::select! {
+    let (candidates, warnings) = tokio::select! {
+        biased;
         _ = cancel.cancelled() => return Err(Error::Cancelled),
-        r = client.privilege(song, ov.membership.as_ref()) => r,
-    } {
-        Ok(a) => a,
-        Err(e) => {
-            progress(DownloadEvent::Warning(format!(
-                "权益预检接口暂不可用（继续直接尝试取链）：{e}"
+        res = plan_candidates(client, song, selection, &cfg, ov.membership.as_ref()) => res?,
+    };
+    tokio::fs::create_dir_all(&cfg.output_dir)
+        .await
+        .map_err(|e| Error::io_path(&cfg.output_dir, e))?;
+
+    let audio = async {
+        let mut failures = Vec::new();
+        for (index, candidate) in candidates.into_iter().enumerate() {
+            let q = candidate.quality;
+            progress(DownloadEvent::AttemptStarted);
+            progress(DownloadEvent::Stage(format!(
+                "解析直链（候选 {}：{}）",
+                index + 1,
+                q.label()
             )));
-            Vec::new()
+            let attempt = async {
+                let stream = client
+                    .resolve_stream_for_quality(song, q, &candidate.hash)
+                    .await?;
+                progress(DownloadEvent::QualityResolved {
+                    quality: q,
+                    route: stream.route.to_string(),
+                });
+                let tmp = tempfile::Builder::new()
+                    .prefix(".neiro-dl-")
+                    .tempfile_in(&cfg.output_dir)
+                    .map_err(|e| Error::io_path(&cfg.output_dir, e))?;
+                progress(DownloadEvent::Stage("下载音频".into()));
+                download_urls_to_file(client, &stream.urls, tmp.path(), progress, cancel, &cfg)
+                    .await?;
+                progress(DownloadEvent::Stage("音频校验（ffprobe）".into()));
+                let source = probe_audio(tmp.path()).await?;
+                let plan = build_export_plan(song, q, &source, &cfg)?;
+                Ok::<_, Error>((tmp, source, plan))
+            }
+            .await;
+            match attempt {
+                Ok((tmp, source, plan)) => return Ok((tmp, source, plan, candidate)),
+                Err(
+                    e @ (Error::Cancelled
+                    | Error::SsaRequired(_)
+                    | Error::AuthExpired(_)
+                    | Error::AuthRequired(_)
+                    | Error::Io { .. }),
+                ) => return Err(e),
+                Err(e) => failures.push((q, e)),
+            }
         }
+
+        if failures.len() == 1 {
+            return Err(failures.pop().expect("one failure").1);
+        }
+        let details = failures
+            .iter()
+            .map(|(q, e)| format!("{}：{}", q.label(), short_err(e)))
+            .collect::<Vec<_>>()
+            .join("\n  - ");
+        Err(Error::DownloadFailed(format!(
+            "曲目《{} - {}》的候选均失败：\n  - {details}",
+            song.artist, song.title
+        )))
+    };
+    let extras = async {
+        tokio::join!(
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                fetch_lyrics_optional(client, song, &cfg)
+            ),
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                fetch_cover_optional(client, song, &cfg)
+            ),
+        )
+    };
+    let (tmp, source, plan, candidate, extras) = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(Error::Cancelled),
+        result = async {
+            let extras = async { Ok::<_, Error>(extras.await) };
+            let ((tmp, source, plan, candidate), extras) = tokio::try_join!(audio, extras)?;
+            Ok::<_, Error>((tmp, source, plan, candidate, extras))
+        } => result?,
     };
 
-    // 组织候选 (音质, 资源 hash, 是否 OGG 编码 hash)
-    let qualities = candidate_qualities(selection, &job_cfg);
-    let mut hash_attempts: Vec<(Quality, String, bool)> = Vec::new();
-    let mut seen_hashes = HashSet::new();
-    for q in &qualities {
-        let q = *q;
-        let song_h = song.hash_for(q.as_param()).map(str::to_string);
-        let acc_h = accesses
-            .iter()
-            .find(|a| a.quality == q && !a.hash.is_empty())
-            .map(|a| a.hash.clone());
-        for h in [song_h, acc_h].into_iter().flatten() {
-            if !h.is_empty() && seen_hashes.insert(h.to_ascii_lowercase()) {
-                hash_attempts.push((q, h, false));
-            }
+    let mut warnings = warnings;
+    if song.duration_ms == 0 {
+        warnings.push("曲目缺少预期时长，无法比对音频完整性".into());
+    }
+    let lyrics = match extras.0 {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
+            warnings.push(format!("歌词不可用：{e}"));
+            None
         }
-    }
-    // 若目标音质在搜索与权益中都缺 hash，尝试一次 KMR 元数据补全
-    let need_kmr = qualities
-        .iter()
-        .any(|q| !hash_attempts.iter().any(|(aq, _, _)| aq == q));
-    if need_kmr {
-        let mut one = [song.clone()];
-        if client.enrich_kmr(&mut one).await.unwrap_or(0) > 0 {
-            for q in &qualities {
-                if !hash_attempts.iter().any(|(aq, _, _)| aq == q)
-                    && let Some(h) = one[0].hash_for(q.as_param())
-                    && !h.is_empty()
-                    && seen_hashes.insert(h.to_ascii_lowercase())
-                {
-                    hash_attempts.push((*q, h.to_string(), false));
-                }
-            }
+        Err(_) => {
+            warnings.push("等待歌词超时".into());
+            None
         }
-    }
-
-    // 128/320 的 OGG 编码 hash 作为最后兜底（非无损音质才允许），仅在有候选时才加入
-    if job_cfg.format != OutputFormat::Flac {
-        for q in [Quality::K128, Quality::K320] {
-            if !qualities.contains(&q) {
-                continue;
-            }
-            if let Some(acc) = accesses.iter().find(|a| a.quality == q)
-                && let Some(alt) = acc.alt_hash.as_deref().filter(|s| !s.is_empty())
-                && seen_hashes.insert(alt.to_ascii_lowercase())
-            {
-                hash_attempts.push((q, alt.to_string(), true));
-            }
-        }
-    }
-
-    if hash_attempts.is_empty() {
-        return Err(Error::DownloadFailed(
-            "没有可用于请求的音质资源 hash（搜索结果与权益接口均未提供）".into(),
-        ));
-    }
-
-    tokio::fs::create_dir_all(&job_cfg.output_dir)
-        .await
-        .map_err(|e| Error::io_path(&job_cfg.output_dir, e))?;
-
-    let mut errors: Vec<String> = Vec::new();
-    let max_attempts = hash_attempts.len().min(8);
-    for (attempt_idx, (q, hash, is_ogg_hash)) in
-        hash_attempts.into_iter().take(max_attempts).enumerate()
+    };
+    if (cfg.embed_lyrics || cfg.write_lrc)
+        && lyrics.is_none()
+        && !warnings.iter().any(|w| w.contains("歌词"))
     {
-        if cancel.is_cancelled() {
-            return Err(Error::Cancelled);
+        warnings.push("未找到匹配的歌词".into());
+    }
+    let cover = match extras.1 {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
+            warnings.push(format!("封面不可用：{e}"));
+            None
         }
-        let q_label = q.label();
-        progress(DownloadEvent::Stage(format!(
-            "解析直链（第 {} 个候选：{q_label}）",
-            attempt_idx + 1
-        )));
-        let stream = match client.resolve_stream_for_quality(song, q, &hash).await {
-            Ok(s) => s,
-            Err(e) => {
-                errors.push(format!("{q_label}：{}", short_err(&e)));
-                if matches!(e, Error::SsaRequired(_)) {
-                    return Err(e);
-                }
-                continue;
-            }
-        };
-
-        if is_ogg_hash {
-            progress(DownloadEvent::Warning(format!(
-                "MP3 原资源 hash 取链未成功，回退尝试音质 {} 的 OGG 编码资源 hash（导出 MP3 时会有损转码）",
-                q.as_param()
-            )));
+        Err(_) => {
+            warnings.push("等待封面超时".into());
+            None
         }
-        progress(DownloadEvent::QualityResolved {
-            quality: q,
-            route: stream.route.to_string(),
-        });
-
-        let tmp_dl = job_cfg.output_dir.join(format!(
-            ".neiro-dl-{}-{}.tmp",
-            std::process::id(),
-            rand::RngCore::next_u32(&mut rand::rngs::OsRng)
+    };
+    let q = candidate.quality;
+    if candidate.alternate_encoding {
+        warnings.push(format!("使用 {} 档位的备用编码资源", q.label()));
+    }
+    if matches!(selection, QualitySelection::One(requested) if requested != q) {
+        warnings.push(format!(
+            "音质由 {} 回退到 {}",
+            req_q_label(selection),
+            q.label()
         ));
-        let _guard = TempFileGuard {
-            path: tmp_dl.clone(),
-        };
-
-        // 音频下载与歌词/封面拉取并发执行，取消信号可随时打断
-        let audio_fut =
-            download_urls_to_file(client, &stream.urls, &tmp_dl, progress, cancel, &job_cfg);
-        let lyrics_fut = fetch_lyrics_optional(client, song, &job_cfg);
-        let cover_fut = fetch_cover_optional(client, song, &job_cfg);
-        tokio::pin!(audio_fut);
-        tokio::pin!(lyrics_fut);
-        tokio::pin!(cover_fut);
-
-        progress(DownloadEvent::Stage("下载音频".into()));
-        let joined = tokio::select! {
-            _ = cancel.cancelled() => return Err(Error::Cancelled),
-            r = async { tokio::join!(audio_fut, lyrics_fut, cover_fut) } => r,
-        };
-
-        if let Err(e) = joined.0 {
-            if matches!(e, Error::Cancelled) || cancel.is_cancelled() {
-                return Err(Error::Cancelled);
-            }
-            errors.push(format!("{q_label} 下载失败：{}", short_err(&e)));
-            progress(DownloadEvent::Warning(format!(
-                "{q_label} 下载失败，尝试下一候选（如有）"
-            )));
-            if matches!(e, Error::SsaRequired(_)) {
-                return Err(e);
-            }
-            continue;
-        }
-
-        progress(DownloadEvent::Stage("音频校验（ffprobe）".into()));
-        let probed = match probe_audio(&tmp_dl).await {
-            Ok(p) => p,
-            Err(e) => {
-                errors.push(format!("{q_label} 校验失败：{e}"));
-                continue;
-            }
-        };
-        let plan = match build_export_plan(song, q, &probed, &job_cfg) {
-            Ok(p) => p,
-            Err(e) => {
-                errors.push(format!("{q_label} 被导出规则拦截：{e}"));
-                progress(DownloadEvent::Warning(format!("拒绝导出 {q_label}：{e}")));
-                continue;
-            }
-        };
-
-        let final_path = build_target_path(
-            &job_cfg.output_dir,
-            &job_cfg.filename_template,
-            song,
-            ov.track_no,
-            &plan.filename_quality_tag,
-            &plan.target_ext,
-            job_cfg.overwrite,
-        );
-
-        let mut extra_warnings = Vec::new();
-        let lyrics_ref: Option<ResolvedLyrics> = match joined.1 {
-            Ok(v) => v,
-            Err(e) => {
-                extra_warnings.push(format!("歌词获取失败（不影响音频）：{e}"));
-                None
-            }
-        };
-        if (job_cfg.embed_lyrics || job_cfg.write_lrc) && lyrics_ref.is_none() {
-            extra_warnings
-                .push("未找到时长、歌名与歌手均匹配的歌词，已跳过歌词内嵌（避免写入错词）".into());
-        }
-        let cover_ref: Option<CoverData> = match joined.2 {
-            Ok(v) => v,
-            Err(e) => {
-                extra_warnings.push(format!("封面获取失败（不影响音频）：{e}"));
-                None
-            }
-        };
-
-        progress(DownloadEvent::Stage("转码与写入标签/封面/歌词".into()));
-        match finalize_export(
-            &tmp_dl,
-            &final_path,
-            song,
-            &hash,
-            q,
-            &plan,
-            &job_cfg,
-            ov.track_no,
-            lyrics_ref.as_ref(),
-            cover_ref.as_ref(),
-            cancel,
-            extra_warnings,
-        )
-        .await
-        {
-            Ok(mut outcome) => {
-                if matches!(selection, QualitySelection::One(req_q) if req_q != q) {
-                    outcome.warnings.push(format!(
-                        "请求音质 {} 未能直接获取，按回退规则实际导出音质 {}（实际编码 {}）",
-                        req_q_label(selection),
-                        q.label(),
-                        outcome.codec
-                    ));
-                }
-                for w in &outcome.warnings {
-                    progress(DownloadEvent::Warning(w.clone()));
-                }
-                progress(DownloadEvent::Stage("完成".into()));
-                return Ok(outcome);
-            }
-            Err(e) => {
-                // 如果已把文件移到最终位置但后续步骤报错，且任务被取消，清理半成品
-                if cancel.is_cancelled() || matches!(e, Error::Cancelled) {
-                    let _ = tokio::fs::remove_file(&final_path).await;
-                    return Err(Error::Cancelled);
-                }
-                errors.push(format!("{q_label} 导出收尾失败：{e}"));
-            }
-        }
     }
 
-    Err(Error::DownloadFailed(format!(
-        "曲目《{} - {}》未能导出，候选尝试记录：\n  - {}",
-        song.artist,
-        song.title,
-        errors.join("\n  - ")
-    )))
+    progress(DownloadEvent::Stage("转码与写入标签/封面/歌词".into()));
+    let outcome = finalize_export(
+        tmp,
+        song,
+        &candidate.hash,
+        q,
+        source,
+        plan,
+        &cfg,
+        ov.track_no,
+        lyrics,
+        cover,
+        cancel,
+        warnings,
+    )
+    .await?;
+    progress(DownloadEvent::Stage("完成".into()));
+    Ok(outcome)
 }
 
 fn req_q_label(sel: QualitySelection) -> String {
@@ -387,7 +363,7 @@ async fn fetch_lyrics_optional(
     song: &Song,
     cfg: &AppConfig,
 ) -> Result<Option<ResolvedLyrics>> {
-    if !cfg.embed_lyrics && !cfg.write_lrc {
+    if !cfg.embed_lyrics && !cfg.write_lrc && !cfg.write_krc {
         return Ok(None);
     }
     fetch_lyrics_for_song(client, song, cfg.write_krc).await
@@ -412,29 +388,45 @@ async fn download_urls_to_file(
     cancel: &CancellationToken,
     cfg: &AppConfig,
 ) -> Result<u64> {
-    let mut last_err: Option<Error> = None;
-    let rounds = cfg.retries.min(3) + 1;
-    for round in 0..rounds {
-        for (idx, url) in urls.iter().enumerate() {
+    let mut last_err = None;
+    let mut active: Vec<&String> = urls.iter().collect();
+    let rounds = cfg.retries.min(3);
+    for round in 0..=rounds {
+        let mut retry = Vec::new();
+        for (idx, url) in active.into_iter().enumerate() {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
             if round > 0 || idx > 0 {
-                progress(DownloadEvent::Stage(format!(
-                    "切换下载源重试（第 {} 轮 / 候选源 {}）",
-                    round + 1,
-                    idx + 1
-                )));
+                progress(DownloadEvent::AttemptStarted);
+                progress(DownloadEvent::Stage("切换下载源重试".into()));
             }
             match download_single_url(client, url, dest, progress, cancel, cfg).await {
                 Ok(n) => return Ok(n),
+                Err(e @ (Error::Cancelled | Error::Io { .. })) => return Err(e),
                 Err(e) => {
-                    if matches!(e, Error::Cancelled) {
-                        return Err(e);
+                    if matches!(
+                        &e,
+                        Error::Http { .. }
+                            | Error::Timeout(_)
+                            | Error::Api {
+                                status: 408 | 429 | 500..=599,
+                                ..
+                            }
+                    ) {
+                        retry.push(url);
                     }
                     last_err = Some(e);
                 }
             }
+        }
+        if retry.is_empty() || round == rounds {
+            break;
+        }
+        active = retry;
+        tokio::select! {
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+            _ = tokio::time::sleep(Duration::from_millis(250 * (1 << round.min(3)))) => {}
         }
     }
     Err(last_err.unwrap_or_else(|| Error::Http {
@@ -454,7 +446,7 @@ async fn download_single_url(
     let safe = crate::error::safe_endpoint(url);
     let send_fut = client.media_client().get(url).send();
     tokio::pin!(send_fut);
-    let connect_wait = Duration::from_secs(cfg.connect_timeout_secs.max(15));
+    let connect_wait = Duration::from_secs(cfg.connect_timeout_secs.clamp(1, 600));
     let resp = tokio::select! {
         _ = cancel.cancelled() => return Err(Error::Cancelled),
         r = tokio::time::timeout(connect_wait, &mut send_fut) => r
@@ -462,7 +454,7 @@ async fn download_single_url(
             .map_err(|e| Error::http(&safe, e))?,
     };
     let status = resp.status();
-    if !status.is_success() {
+    if status != reqwest::StatusCode::OK {
         return Err(Error::Api {
             endpoint: safe,
             status: status.as_u16(),
@@ -470,6 +462,11 @@ async fn download_single_url(
         });
     }
     let total = resp.content_length().filter(|v| *v > 0);
+    if resp.headers().contains_key(reqwest::header::CONTENT_RANGE) {
+        return Err(Error::Verification(
+            "媒体响应携带分段范围，已拒绝导出".into(),
+        ));
+    }
     let idle = client.body_idle_timeout();
     let mut stream = resp.bytes_stream();
     let mut file = tokio::fs::File::create(dest)
@@ -510,7 +507,7 @@ async fn download_single_url(
                 if !looks_like_audio_magic(&head_buf) {
                     return Err(Error::Verification(format!(
                         "下载内容文件头不是已知音频格式（前 16 字节 hex: {}），可能是错误页、加密或异常响应，已中止并删除临时文件",
-                        hex::encode(&head_buf[..16])
+                        hex::encode(&head_buf[..head_buf.len().min(16)])
                     )));
                 }
                 magic_checked = true;
@@ -561,7 +558,7 @@ async fn download_single_url(
 #[derive(Default, Debug)]
 pub struct BatchSummary {
     pub succeeded: Vec<crate::model::ExportOutcome>,
-    pub failed: Vec<(String, String)>,
+    pub failed: Vec<(String, Error)>,
     pub cancelled: Vec<String>,
 }
 
@@ -573,7 +570,7 @@ pub fn summary_from_results(
         match res {
             Ok(o) => s.succeeded.push(o),
             Err(Error::Cancelled) => s.cancelled.push(label),
-            Err(e) => s.failed.push((label, e.to_string())),
+            Err(e) => s.failed.push((label, e)),
         }
     }
     s
@@ -598,20 +595,5 @@ impl TaskLimiter {
             .acquire_owned()
             .await
             .expect("semaphore never closed")
-    }
-
-    pub async fn run<F, T>(&self, fut: F) -> T
-    where
-        F: std::future::Future<Output = T>,
-    {
-        let permit = self
-            .sem
-            .clone()
-            .acquire_owned()
-            .await
-            .expect("semaphore never closed");
-        let out = fut.await;
-        drop(permit);
-        out
     }
 }
