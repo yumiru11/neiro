@@ -123,7 +123,7 @@ impl WorkerContext {
         });
     }
 
-    pub fn spawn_account_refresh(&mut self, id: u64) {
+    pub fn spawn_account_refresh(&mut self, id: u64, after_login: bool) {
         self.account.cancel();
         self.account = CancellationToken::new();
         let cancel = self.account.clone();
@@ -148,7 +148,13 @@ impl WorkerContext {
                 _ = cancel.cancelled() => return,
                 result = work => result,
             };
-            let _ = tx.send(AppEvent::AccountLoaded { id, result }).await;
+            let _ = tx
+                .send(AppEvent::AccountLoaded {
+                    id,
+                    after_login,
+                    result,
+                })
+                .await;
         });
     }
 

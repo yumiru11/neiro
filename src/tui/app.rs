@@ -60,10 +60,11 @@ impl LoopRuntime {
                 self.workers.spawn_login(id, token);
             }
             AppCommand::Logout { id } => self.workers.spawn_logout(id),
-            AppCommand::RefreshAccount => {
+            AppCommand::RefreshAccount { after_login } => {
                 app.account_generation = app.account_generation.wrapping_add(1);
                 app.account_loading = app.logged_in;
-                self.workers.spawn_account_refresh(app.account_generation);
+                self.workers
+                    .spawn_account_refresh(app.account_generation, after_login);
             }
             AppCommand::SetMouseCapture(on) => {
                 guard.set_mouse_capture(on);
@@ -175,7 +176,8 @@ async fn run_loop_inner(
     if app.logged_in {
         app.account_loading = true;
     }
-    rt.workers.spawn_account_refresh(app.account_generation);
+    rt.workers
+        .spawn_account_refresh(app.account_generation, false);
 
     if let Some(q) = initial_query.filter(|s| !s.trim().is_empty()) {
         app.search_input = q.trim().to_string();

@@ -408,6 +408,12 @@ async fn offline_qr_login_isolates_platforms_sets_0600_and_never_leaks_token() {
             }
             "/v2/get_userinfo_qrcode" => {
                 let key = req.query_param("qrcode").unwrap_or("");
+                let expected_appid = match key {
+                    "qr-key-lite" => "3116",
+                    "qr-key-std" => "1005",
+                    _ => panic!("扫码轮询使用了未知的测试二维码"),
+                };
+                assert_eq!(req.query_param("appid"), Some(expected_appid));
                 assert!(req.query_param("signature").is_some_and(|s| !s.is_empty()));
                 assert!(req.query_param("dev").is_some_and(|s| !s.is_empty()));
                 let n = if key == "qr-key-lite" {
@@ -430,6 +436,13 @@ async fn offline_qr_login_isolates_platforms_sets_0600_and_never_leaks_token() {
                 }))
             }
             "/v1/get_union_vip" => {
+                if req.query_param("appid") == Some("3116") {
+                    assert_eq!(req.query_param("token"), Some(lite_token));
+                    assert_eq!(req.query_param("userid"), Some("424242"));
+                    return MockResponse::json(&json!({"status": 0, "error_code": 20017}));
+                }
+                assert_eq!(req.query_param("appid"), Some("1005"));
+                assert_eq!(req.query_param("token"), Some(std_token));
                 MockResponse::json(&json!({
                     "status": 1, "data": {"vip_type": 1, "busi_vip": []}
                 }))
@@ -463,6 +476,12 @@ async fn offline_qr_login_isolates_platforms_sets_0600_and_never_leaks_token() {
         stdout.contains("登录成功") && stdout.contains("424242"),
         "{stdout}"
     );
+    assert!(
+        stderr.contains("会话已保存，会员状态查询失败")
+            && stderr.contains("/v1/get_union_vip")
+            && stderr.contains("20017"),
+        "{stderr}"
+    );
     assert!(qr_png.exists() && std::fs::read(&qr_png).unwrap().starts_with(b"\x89PNG"));
 
     for leaked in [lite_token, std_token, "lite-t1-secret"] {
@@ -491,7 +510,9 @@ async fn offline_qr_login_isolates_platforms_sets_0600_and_never_leaks_token() {
         "Standard 登录失败：{}",
         String::from_utf8_lossy(&sout.stderr)
     );
-    assert!(!String::from_utf8_lossy(&sout.stdout).contains(std_token));
+    let std_stdout = String::from_utf8_lossy(&sout.stdout);
+    assert!(std_stdout.contains("会员状态："));
+    assert!(!std_stdout.contains(std_token));
 
     let raw: Value = serde_json::from_str(&std::fs::read_to_string(&session).unwrap()).unwrap();
     assert_eq!(

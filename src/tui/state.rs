@@ -350,7 +350,9 @@ pub enum AppCommand {
     Logout {
         id: u64,
     },
-    RefreshAccount,
+    RefreshAccount {
+        after_login: bool,
+    },
     SetMouseCapture(bool),
 }
 
@@ -379,6 +381,7 @@ pub enum AppEvent {
     },
     AccountLoaded {
         id: u64,
+        after_login: bool,
         result: Result<(bool, u64, crate::model::AccountVipStatus), String>,
     },
     QrEvent {
@@ -940,7 +943,11 @@ impl App {
                     self.finish_preview_if_done(&key);
                 }
             }
-            AppEvent::AccountLoaded { id, result } => {
+            AppEvent::AccountLoaded {
+                id,
+                after_login,
+                result,
+            } => {
                 if id != self.account_generation || self.logout_busy || self.login_busy {
                     return Vec::new();
                 }
@@ -951,7 +958,14 @@ impl App {
                         self.vip_label = vip.label();
                     }
                     Err(e) => {
-                        self.status_message = format!("会员状态查询失败：{e}");
+                        if self.logged_in {
+                            self.vip_label = "会员状态未确认".into();
+                        }
+                        self.status_message = if after_login {
+                            format!("扫码完成，会话已保存。会员查询失败：{e}")
+                        } else {
+                            format!("会员状态查询失败：{e}")
+                        };
                     }
                 }
             }
@@ -1018,7 +1032,7 @@ impl App {
                             self.platform.app_name(),
                             self.userid
                         );
-                        return vec![AppCommand::RefreshAccount];
+                        return vec![AppCommand::RefreshAccount { after_login: true }];
                     }
                     Err(e) => {
                         if let Some(Modal::Login { status, .. }) = self.modal.as_mut() {
@@ -1396,7 +1410,7 @@ impl App {
                 if self.search_error.is_some() && !self.current_query.is_empty() {
                     return vec![self.start_search(self.current_query.clone(), self.page)];
                 }
-                cmds.push(AppCommand::RefreshAccount);
+                cmds.push(AppCommand::RefreshAccount { after_login: false });
                 if let Some(c) = self.build_preview_command(true) {
                     cmds.push(c);
                 }
@@ -1671,7 +1685,7 @@ impl App {
                         self.login_busy = false;
                         self.login_generation = self.login_generation.wrapping_add(1);
                         self.status_message = "已关闭扫码登录窗口".into();
-                        return vec![AppCommand::RefreshAccount];
+                        return vec![AppCommand::RefreshAccount { after_login: false }];
                     }
                     KeyCode::Char('r') => return vec![self.begin_login("正在重新请求二维码…")],
                     _ => {}
@@ -2156,6 +2170,39 @@ mod tests {
             app.lyric_cache.get(&key),
             Some(LyricPreview::Loading)
         ));
+    }
+
+    #[test]
+    fn vip_rejection_preserves_completed_qr_login() {
+        let mut app = App::new(&AppConfig::default());
+        app.handle_key(key('u'), Rect::new(0, 0, 100, 25));
+        let session = crate::session::PlatformSession {
+            userid: 42,
+            token: "fixture-token".into(),
+            ..Default::default()
+        };
+
+        let commands = app.apply_event(AppEvent::LoginFinished {
+            id: app.login_generation,
+            result: Ok((session, None)),
+            cancelled: false,
+        });
+        assert!(matches!(
+            commands.as_slice(),
+            [AppCommand::RefreshAccount { after_login: true }]
+        ));
+        app.apply_event(AppEvent::AccountLoaded {
+            id: app.account_generation,
+            after_login: true,
+            result: Err("status=0, error_code=20017".into()),
+        });
+
+        assert!(app.modal.is_none());
+        assert!(app.logged_in);
+        assert_eq!(app.userid, 42);
+        assert_eq!(app.vip_label, "会员状态未确认");
+        assert!(app.status_message.contains("扫码完成，会话已保存"));
+        assert!(app.status_message.contains("20017"));
     }
 
     #[test]

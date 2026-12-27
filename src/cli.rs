@@ -546,15 +546,15 @@ async fn cmd_login(
             }
         })
         .await?;
-    let membership = client.union_vip().await.ok();
     println!(
         "登录成功并已安全保存到 {}（权限 0600）：\n  平台：{}\n  userid：{}",
         client.session.path().display(),
         client.platform().app_name(),
         sess.userid
     );
-    if let Some(m) = membership {
-        println!("  会员状态：{}", m.label());
+    match client.union_vip().await {
+        Ok(m) => println!("  会员状态：{}", m.label()),
+        Err(e) => eprintln!("会话已保存，会员状态查询失败：{e}"),
     }
     Ok(())
 }

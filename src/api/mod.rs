@@ -665,9 +665,9 @@ impl KugouClient {
     }
 
     pub async fn qr_check(&self, key: &str) -> Result<QrStatus> {
+        // 创建二维码时使用扫码服务的 appid，轮询时使用凭据所属平台的 appid。
         let req = ApiRequest::get(Service::QrLogin, "/v2/get_userinfo_qrcode")
             .param("plat", 4)
-            .param("appid", 1001)
             .param("srcappid", SRCAPPID)
             .param("qrcode", key.to_string())
             .param("dev", self.session.snapshot(self.platform)?.dev)
@@ -1472,7 +1472,7 @@ fn check_business_json(endpoint: &str, status: u16, val: &Value) -> Result<()> {
     if let Some(ec) = numeric_field(val.get("error_code")).filter(|&ec| ec != 0) {
         let message = summarize_api_json(val);
         return Err(match ec {
-            20017 | 20019 | 20011 => Error::AuthExpired(message),
+            20017 | 20019 | 20011 => Error::AuthExpired(format!("{endpoint}：{message}")),
             20028 => Error::SsaRequired(format!("error_code=20028（{message}）")),
             _ => Error::Api {
                 endpoint: endpoint.to_string(),
