@@ -90,20 +90,23 @@ jobs:
 
       - name: Create portable archive
         env:
+          VERSION: ${{ needs.prepare.outputs.version }}
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           mkdir -p dist
+          arch="${TARGET%%-*}"
+          name="neiro-${VERSION}-linux-${arch}"
           stage="$(mktemp -d)"
-          root="${stage}/neiro-${TARGET}"
+          root="${stage}/${name}"
           mkdir -p "${root}"
           install -m 0755 "target/${TARGET}/release/neiro" "${root}/neiro"
           install -m 0644 README.md LICENSE THIRD_PARTY_NOTICES.md CHANGELOG.md "${root}/"
           install -m 0644 dist/DEPENDENCY_LICENSES.txt "${root}/"
           tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
-            -C "${stage}" -cf - "neiro-${TARGET}" | gzip -9n > "dist/neiro-${TARGET}.tar.gz"
+            -C "${stage}" -cf - "${name}" | gzip -9n > "dist/${name}.tar.gz"
           rm -rf "${stage}"
-          tar -tzf "dist/neiro-${TARGET}.tar.gz"
+          tar -tzf "dist/${name}.tar.gz"
 
       - name: Install nfpm
         env:
@@ -136,14 +139,16 @@ jobs:
           set -euo pipefail
           mkdir -p dist/stage
           install -m 0755 "target/${TARGET}/release/neiro" dist/stage/neiro
+          arch="${TARGET%%-*}"
+          base="dist/neiro-${VERSION}-linux-${arch}"
           nfpm package --config .github/packaging/nfpm.yaml --packager deb \
-            --target "dist/neiro-${TARGET}.deb"
+            --target "${base}.deb"
           nfpm package --config .github/packaging/nfpm.yaml --packager rpm \
-            --target "dist/neiro-${TARGET}.rpm"
+            --target "${base}.rpm"
           nfpm package --config .github/packaging/nfpm.yaml --packager archlinux \
-            --target "dist/neiro-${TARGET}.pkg.tar.zst"
+            --target "${base}.pkg.tar.zst"
           rm -rf dist/stage
-          dpkg-deb --info "dist/neiro-${TARGET}.deb" | sed -n '1,25p'
+          dpkg-deb --info "${base}.deb" | sed -n '1,25p'
           ls -lh dist
 
       - name: Upload build artifacts
@@ -151,10 +156,10 @@ jobs:
         with:
           name: dist-${{ matrix.target }}
           path: |
-            dist/neiro-${{ matrix.target }}.tar.gz
-            dist/neiro-${{ matrix.target }}.deb
-            dist/neiro-${{ matrix.target }}.rpm
-            dist/neiro-${{ matrix.target }}.pkg.tar.zst
+            dist/neiro-${{ needs.prepare.outputs.version }}-linux-*.tar.gz
+            dist/neiro-${{ needs.prepare.outputs.version }}-linux-*.deb
+            dist/neiro-${{ needs.prepare.outputs.version }}-linux-*.rpm
+            dist/neiro-${{ needs.prepare.outputs.version }}-linux-*.pkg.tar.zst
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

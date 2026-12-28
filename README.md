@@ -44,49 +44,51 @@
 
 | 资产文件名 | 说明 |
 | --- | --- |
-| `neiro-<arch>-unknown-linux-gnu.tar.gz` | 便携二进制压缩包（含 `neiro`、README、LICENSE 等） |
-| `neiro-<arch>-unknown-linux-gnu.deb` | Debian / Ubuntu 安装包 |
-| `neiro-<arch>-unknown-linux-gnu.rpm` | Fedora / RHEL / openSUSE 安装包 |
-| `neiro-<arch>-unknown-linux-gnu.pkg.tar.zst` | Arch Linux 安装包 |
+| `neiro-<version>-linux-<arch>.tar.gz` | 便携二进制压缩包（含 `neiro`、README、LICENSE 等） |
+| `neiro-<version>-linux-<arch>.deb` | Debian / Ubuntu 安装包 |
+| `neiro-<version>-linux-<arch>.rpm` | Fedora / RHEL / openSUSE 安装包 |
+| `neiro-<version>-linux-<arch>.pkg.tar.zst` | Arch Linux 安装包 |
 | `SHA256SUMS` | 以上全部产物的 SHA-256 校验和 |
 
-其中 `<arch>` 为 `uname -m` 输出的 `x86_64` 或 `aarch64`。Release 资产名不带版本号，以下命令通过 `/releases/latest/download/` 始终获取最新稳定版：
+其中 `<version>` 为版本号（不带 `v` 前缀，如 `0.1.1`），`<arch>` 为 `uname -m` 输出的 `x86_64` 或 `aarch64`。以下示例使用最新版本号，按 Releases 页面替换 `VERSION`：
 
 ```bash
+VERSION=0.1.1      # 替换为实际版本号
 ARCH=$(uname -m)   # x86_64 或 aarch64
-BASE=https://github.com/yumiru11/neiro/releases/latest/download
+NAME="neiro-${VERSION}-linux-${ARCH}"
+BASE="https://github.com/yumiru11/neiro/releases/download/v${VERSION}"
 ```
 
 **便携二进制（tar.gz）**
 
 ```bash
-curl -fLO "$BASE/neiro-${ARCH}-unknown-linux-gnu.tar.gz"
+curl -fLO "$BASE/${NAME}.tar.gz"
 curl -fLO "$BASE/SHA256SUMS"
 sha256sum --ignore-missing -c SHA256SUMS
-tar -xzf "neiro-${ARCH}-unknown-linux-gnu.tar.gz"
-sudo install -Dm755 "neiro-${ARCH}-unknown-linux-gnu/neiro" /usr/local/bin/neiro
+tar -xzf "${NAME}.tar.gz"
+sudo install -Dm755 "${NAME}/neiro" /usr/local/bin/neiro
 ```
 
 **Debian / Ubuntu（.deb）**
 
 ```bash
-curl -fLO "$BASE/neiro-${ARCH}-unknown-linux-gnu.deb"
-sudo apt install "./neiro-${ARCH}-unknown-linux-gnu.deb"
+curl -fLO "$BASE/${NAME}.deb"
+sudo apt install "./${NAME}.deb"
 ```
 
 **Fedora / RHEL / openSUSE（.rpm）**
 
 ```bash
-curl -fLO "$BASE/neiro-${ARCH}-unknown-linux-gnu.rpm"
-sudo dnf install "./neiro-${ARCH}-unknown-linux-gnu.rpm"
-# openSUSE 可用：sudo zypper install "./neiro-${ARCH}-unknown-linux-gnu.rpm"
+curl -fLO "$BASE/${NAME}.rpm"
+sudo dnf install "./${NAME}.rpm"
+# openSUSE 可用：sudo zypper install "./${NAME}.rpm"
 ```
 
 **Arch Linux（.pkg.tar.zst）**
 
 ```bash
-curl -fLO "$BASE/neiro-${ARCH}-unknown-linux-gnu.pkg.tar.zst"
-sudo pacman -U "./neiro-${ARCH}-unknown-linux-gnu.pkg.tar.zst"
+curl -fLO "$BASE/${NAME}.pkg.tar.zst"
+sudo pacman -U "./${NAME}.pkg.tar.zst"
 ```
 
 > 系统安装包会将二进制安装到 `/usr/bin/neiro`；`.deb` 与 Arch 包依赖系统 `ffmpeg`，`.rpm` 将 `ffmpeg` 列为推荐依赖。下载任一资产后可配合 `SHA256SUMS` 运行 `sha256sum --ignore-missing -c SHA256SUMS` 校验完整性。
