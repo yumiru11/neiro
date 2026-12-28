@@ -122,20 +122,6 @@ pub fn expand_cover_template(url: &str) -> Vec<String> {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cover_template_keeps_original_http_and_appends_https() {
-        let urls = expand_cover_template("http://127.0.0.1:8080/{size}.jpg");
-        assert_eq!(urls[0], "http://127.0.0.1:8080/400.jpg");
-        assert!(urls.contains(&"https://127.0.0.1:8080/240.jpg".to_string()));
-        let single = expand_cover_template("https://imge.kugou.com/a.jpg");
-        assert_eq!(single, vec!["https://imge.kugou.com/a.jpg".to_string()]);
-    }
-}
-
 /// 按封面 hint -> 独立封面接口 -> 大图尺寸依次尝试下载并校验。
 pub async fn fetch_cover_best(client: &KugouClient, song: &Song) -> Result<CoverData> {
     let mut seen = std::collections::HashSet::new();
@@ -310,5 +296,19 @@ pub fn write_tags(
         other => Err(Error::Tag(format!(
             "容器格式 `.{other}` 暂不支持内嵌标签（音频已保留，可使用同名 .lrc 外挂歌词）"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cover_template_keeps_original_http_and_appends_https() {
+        let urls = expand_cover_template("http://127.0.0.1:8080/{size}.jpg");
+        assert_eq!(urls[0], "http://127.0.0.1:8080/400.jpg");
+        assert!(urls.contains(&"https://127.0.0.1:8080/240.jpg".to_string()));
+        let single = expand_cover_template("https://imge.kugou.com/a.jpg");
+        assert_eq!(single, vec!["https://imge.kugou.com/a.jpg".to_string()]);
     }
 }
