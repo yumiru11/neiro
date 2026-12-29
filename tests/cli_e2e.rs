@@ -858,6 +858,27 @@ async fn qr_check_preserves_cookie_or_existing_t1_unless_nonempty_body_t1_given(
         "data.t1 为数字 0 时不得覆盖有效 t1"
     );
 
+    // 场景 2b：字符串 "0" 也视为占位值，不得覆盖有效 t1
+    let s2b = common::spawn_mock(|_req: &MockRequest| {
+        MockResponse::json(&json!({
+            "status": 1, "error_code": 0,
+            "data": {"status": 4, "token": "tok-scene-2b", "userid": 1004, "t1": "0"}
+        }))
+    })
+    .await;
+    let dir2b = TempDir::new().unwrap();
+    let client2b = common::mock_client(&s2b, dir2b.path(), neiro::config::OutputFormat::Mp3);
+    client2b
+        .session
+        .update(Platform::Lite, |s| s.t1 = "preexisting_t1_keep_me".into())
+        .unwrap();
+    client2b.qr_check("key-2b").await.expect("场景2b qr_check");
+    let sess2b = client2b.session.existing(Platform::Lite).unwrap().unwrap();
+    assert_eq!(
+        sess2b.t1, "preexisting_t1_keep_me",
+        "data.t1 为字符串 \"0\" 时不得覆盖有效 t1"
+    );
+
     // 场景 3：JSON data.t1 给出非空字符串 -> 正常更新为新 t1
     let s3 = common::spawn_mock(|_req: &MockRequest| {
         MockResponse::json(&json!({

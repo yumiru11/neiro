@@ -711,13 +711,13 @@ impl KugouClient {
                     }
                     s.token = token.clone();
                     s.userid = userid;
-                    // 仅在响应体明确给出非空字符串 t1 时覆盖，避免擦掉 Set-Cookie 合并的 t1；
-                    // null、缺省以及标准版占位数字 0 均保留原值。
+                    // 仅在响应体明确给出有效字符串 t1 时覆盖，避免擦掉 Set-Cookie 合并的 t1；
+                    // null、缺省以及标准版占位值 0（数字或字符串）均保留原值。
                     if let Some(t1) = data
                         .get("t1")
                         .and_then(Value::as_str)
                         .map(str::trim)
-                        .filter(|v| !v.is_empty())
+                        .filter(|v| !v.is_empty() && *v != "0")
                     {
                         s.t1 = t1.to_string();
                     }

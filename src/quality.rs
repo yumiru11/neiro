@@ -202,8 +202,10 @@ pub fn parse_account_vip(payload_data: &Value, logged_in: bool) -> AccountVipSta
             Value::Array(arr) => products.extend(arr.iter()),
             Value::Object(map) => {
                 for v in map.values() {
-                    if let Value::Array(arr) = v {
-                        products.extend(arr.iter());
+                    match v {
+                        Value::Array(arr) => products.extend(arr.iter()),
+                        Value::Object(_) => products.push(v),
+                        _ => {}
                     }
                 }
             }
@@ -566,6 +568,21 @@ mod tests {
             true,
         );
         assert!(tvip_only.music_vip && !tvip_only.concept_vip && !tvip_only.concept_access());
+
+        // busi_vip 为 map 时同时兼容“成员值为数组”和“成员值为单个对象”
+        let map_objects = parse_account_vip(
+            &json!({"user_type": 0, "vip_type": 0, "busi_vip": {
+                "svip": {"product_type": "svip", "is_vip": 1},
+                "tvip": {"product_type": "tvip", "is_vip": "1"}
+            }}),
+            true,
+        );
+        assert!(map_objects.concept_vip && map_objects.music_vip);
+        let map_arrays = parse_account_vip(
+            &json!({"busi_vip": {"svip": [{"product_type": "svip", "is_vip": 1}]}}),
+            true,
+        );
+        assert!(map_arrays.concept_vip && !map_arrays.music_vip);
         assert!(!parse_account_vip(&Value::Null, false).logged_in);
     }
 }
