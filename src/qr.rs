@@ -79,19 +79,33 @@ pub fn save_qr_png(content: &str, path: &std::path::Path) -> Result<()> {
             }
         }
     }
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| Error::io_path(parent, e))?;
+
+    // 先在内存编码，再写同目录临时文件原子替换，避免覆盖途中失败留下半张图或直接写穿符号链接
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageLuma8(buf)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(|e| Error::Tag(format!("保存二维码 PNG 失败：{e}")))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| Error::io_path(parent, e))?;
     {
-        std::fs::create_dir_all(parent).map_err(|e| Error::io_path(parent, e))?;
+        use std::io::Write;
+        tmp.write_all(png.get_ref())
+            .and_then(|()| tmp.as_file().sync_all())
+            .map_err(|e| Error::io_path(tmp.path(), e))?;
     }
-    image::save_buffer(
-        path,
-        buf.as_raw(),
-        side as u32,
-        side as u32,
-        image::ColorType::L8,
-    )
-    .map_err(|e| Error::Tag(format!("保存二维码 PNG 失败：{e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| Error::io_path(tmp.path(), e))?;
+    }
+    tmp.persist(path)
+        .map_err(|e| Error::io_path(path, e.error))?;
     Ok(())
 }
 
@@ -117,5 +131,32 @@ mod tests {
         assert!(plain.contains('█'));
         let ansi = render_qr_ansi(&url).unwrap();
         assert!(ansi.contains("\x1b[0m"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_qr_png_writes_private_0600_and_replaces_loose_existing_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested/qr.png");
+        let url = qr_login_url("perm-test-key");
+        save_qr_png(&url, &path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "新建二维码 PNG 权限应为 0600，实际 {mode:o}");
+
+        // 预先存在 0644 普通文件时，重存也应原子替换为 0600 且内容仍是有效 PNG
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        save_qr_png(&url, &path).unwrap();
+        let data = std::fs::read(&path).unwrap();
+        assert!(data.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let mode_after = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode_after, 0o600,
+            "覆盖重存后二维码 PNG 权限仍应为 0600，实际 {mode_after:o}"
+        );
+        let entries = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+        assert_eq!(entries, 1, "目录中不应残留临时文件");
     }
 }

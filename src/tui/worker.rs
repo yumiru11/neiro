@@ -54,7 +54,7 @@ impl WorkerContext {
         self.tasks.spawn(async move {
             let result = tokio::select! {
                 _ = cancel.cancelled() => return,
-                result = client.search(&query, page, 30) => result.map_err(|e| e.to_string()),
+                result = client.search(&query, page, crate::tui::state::SEARCH_PAGE_SIZE) => result.map_err(|e| e.to_string()),
             };
             let _ = tx
                 .send(AppEvent::SearchResult {
@@ -196,9 +196,7 @@ impl WorkerContext {
                 }
             };
             let cancelled = matches!(result, Err(Error::Cancelled));
-            let result = result
-                .map(|session| (session, None))
-                .map_err(|e| e.to_string());
+            let result = result.map_err(|e| e.to_string());
             let _ = tx
                 .send(AppEvent::LoginFinished {
                     id,
@@ -259,7 +257,8 @@ pub fn cover_data_to_rgb_preview(
         .map_err(|e| Error::Tag(format!("封面解码失败：{e}")))?;
     let (ow, oh) = (img.width().max(1), img.height().max(1));
     let scale = (f64::from(max_cols.max(1)) / f64::from(ow))
-        .min(f64::from(max_px_rows.max(1)) / f64::from(oh));
+        .min(f64::from(max_px_rows.max(1)) / f64::from(oh))
+        .min(1.0);
     let cols = (f64::from(ow) * scale).round().max(1.0) as u32;
     let rows = (f64::from(oh) * scale).round().max(1.0) as u32;
     let resized = img.resize_exact(cols, rows, FilterType::Triangle).to_rgb8();
@@ -291,5 +290,24 @@ mod tests {
         assert_eq!((preview.cols, preview.rows), (30, 15));
         assert_eq!(preview.rgb.len(), 30 * 15 * 3);
         assert_eq!((preview.orig_width, preview.orig_height), (400, 200));
+    }
+
+    #[test]
+    fn cover_preview_does_not_upscale_small_images() {
+        let img = image::RgbImage::new(16, 10);
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let cover = CoverData {
+            bytes: png.into_inner(),
+            mime: "image/png",
+            width: 16,
+            height: 10,
+        };
+        let preview = cover_data_to_rgb_preview(&cover, 32, 52).unwrap();
+        assert_eq!(
+            (preview.cols, preview.rows),
+            (16, 10),
+            "小图不应放大导致模糊"
+        );
     }
 }

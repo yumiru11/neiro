@@ -94,31 +94,19 @@ pub fn strip_lrc_timestamps(lrc: &str) -> String {
         if rest.is_empty() {
             continue;
         }
-        // 去掉所有行首时间戳 [mm:ss.xx]，跳过 [ti:..] 等元数据标签
+        // 剥除行首时间戳与 [ti:..] 等字母键元数据标签，保留 [副歌] 等结构标记及后续正文
         loop {
             if !rest.starts_with('[') {
                 break;
             }
             let Some(close) = rest.find(']') else { break };
             let tag = &rest[1..close];
-            if tag.contains(':')
-                && tag
-                    .split_once(':')
-                    .map(|(a, b)| {
-                        !a.is_empty()
-                            && a.chars().all(|c| c.is_ascii_digit())
-                            && !b.is_empty()
-                            && b.chars()
-                                .next()
-                                .map(|c| c.is_ascii_digit())
-                                .unwrap_or(false)
-                    })
-                    .unwrap_or(false)
-            {
+            let is_metadata = tag.split_once(':').is_some_and(|(key, _)| {
+                !key.is_empty() && key.chars().all(|c| c.is_ascii_alphabetic())
+            });
+            if lrc_parse_time_tag_ms(tag).is_some() || is_metadata {
                 rest = rest[close + 1..].trim_start();
             } else {
-                // 元数据头不写入纯文本
-                rest = "";
                 break;
             }
         }
@@ -218,26 +206,22 @@ pub fn text_similarity(a: &str, b: &str) -> f64 {
     }
 }
 
-const VERSION_MARKERS: &[&str] = &[
-    "dj",
-    "remix",
-    "live",
-    "现场",
-    "伴奏",
-    "karaoke",
-    "instrumental",
-    "翻唱",
-    "cover",
-    "剪辑",
-    "铃声",
-    "片段",
-    "慢速",
-    "加速",
-    "sped",
-    "remake",
-    "demo",
-    "清唱",
-    "合唱版",
+// 同组视为同一版本标记；不同组之间同时出现差异才判为版本冲突
+const VERSION_MARKER_GROUPS: &[&[&str]] = &[
+    &["dj"],
+    &["remix"],
+    &["live", "现场"],
+    &["伴奏", "karaoke", "instrumental"],
+    &["翻唱", "cover"],
+    &["剪辑"],
+    &["铃声"],
+    &["片段"],
+    &["慢速"],
+    &["加速", "sped"],
+    &["remake"],
+    &["demo"],
+    &["清唱"],
+    &["合唱版"],
 ];
 
 fn has_extra_version_marker(target: &str, candidate: &str) -> bool {
@@ -250,9 +234,11 @@ fn has_extra_version_marker(target: &str, candidate: &str) -> bool {
             text.contains(marker)
         }
     };
-    VERSION_MARKERS
-        .iter()
-        .any(|m| contains(target, m) != contains(candidate, m))
+    VERSION_MARKER_GROUPS.iter().any(|group| {
+        let target_has = group.iter().any(|m| contains(target, m));
+        let cand_has = group.iter().any(|m| contains(candidate, m));
+        target_has != cand_has
+    })
 }
 
 pub fn artist_similarity(target_artist: &str, cand_singer: &str) -> f64 {
@@ -299,9 +285,6 @@ pub fn score_candidate(
     let artist_score = artist_similarity(artist, &cand.singer);
     let bonus = match duration_difference {
         Some(diff) if diff <= 8000 && title_score >= 0.55 && artist_score >= 0.5 => {
-            (1.0 - diff as f64 / 12_000.0) * 15.0
-        }
-        Some(diff) if diff <= 2500 && title_score >= 0.40 && artist_score >= 0.72 => {
             (1.0 - diff as f64 / 12_000.0) * 15.0
         }
         None if title_score >= 0.85 && artist_score >= 0.85 => 0.0,
@@ -598,5 +581,60 @@ mod tests {
     fn lyric_time_parser() {
         assert_eq!(lrc_parse_time_tag_ms("01:02.34"), Some(62_340));
         assert_eq!(lrc_parse_time_tag_ms("00:05.006"), Some(5_006));
+    }
+
+    #[test]
+    fn strip_lrc_timestamps_keeps_section_tags_and_lyric_body() {
+        let lrc = "[ti:晴天]\n[ar:周杰伦]\n[offset:0]\n[00:01.00][副歌]故事的小黄花\n\
+                   [00:02.50][Verse 2]从出生那年就飘着\n[00:03.00][01:02.00]前奏后第一句\n纯文本行\n";
+        assert_eq!(
+            strip_lrc_timestamps(lrc),
+            "[副歌]故事的小黄花\n[Verse 2]从出生那年就飘着\n前奏后第一句\n纯文本行"
+        );
+    }
+
+    #[test]
+    fn version_marker_synonyms_share_group_but_distinct_versions_differ() {
+        for (a, b) in [
+            ("晴天 (Live)", "晴天 (现场)"),
+            ("晴天 (现场)", "晴天 (Live)"),
+            ("晴天 (翻唱)", "晴天 (Cover)"),
+            ("晴天 (Cover)", "晴天 (翻唱)"),
+            ("晴天 (伴奏)", "晴天 (Karaoke)"),
+            ("晴天 (Instrumental)", "晴天 (伴奏)"),
+            ("晴天 (加速)", "晴天 (Sped Up)"),
+        ] {
+            assert!(
+                !has_extra_version_marker(a, b),
+                "同义版本标记不应互斥：{a} vs {b}"
+            );
+        }
+        for (a, b) in [
+            ("晴天", "晴天 (Live)"),
+            ("晴天 (Live)", "晴天 (翻唱)"),
+            ("晴天 (Live)", "晴天 (DJ)"),
+            ("晴天 (加速)", "晴天 (慢速)"),
+        ] {
+            assert!(
+                has_extra_version_marker(a, b),
+                "不同版本标记仍应拦截：{a} vs {b}"
+            );
+        }
+    }
+
+    #[test]
+    fn score_candidate_rejects_low_title_score_despite_small_duration_diff() {
+        let low_title = cand("bbbbbbb1111", "周杰伦", 99_000);
+        let ts = text_similarity("aaaa1111111", &low_title.song);
+        assert!(
+            (0.40..0.55).contains(&ts),
+            "测试构造的标题相似度应落在 [0.40, 0.55)：{ts}"
+        );
+        assert!(
+            score_candidate(&low_title, "aaaa1111111", "周杰伦", 100_000).is_none(),
+            "标题相似度不足 0.55 不应因时长差小而放行"
+        );
+        let close = cand("晴天", "周杰伦", 99_500);
+        assert!(score_candidate(&close, "晴天", "周杰伦", 100_000).is_some());
     }
 }

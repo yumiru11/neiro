@@ -15,8 +15,9 @@ title: 变更类型
 ## 验证情况
 
 - [ ] 已运行 `cargo fmt --all -- --check`
-- [ ] 已运行 `cargo clippy --all-targets --all-features -- -D warnings`
-- [ ] 已运行 `cargo test --all-targets`（全离线 mock，无需真实 token）
+- [ ] 已运行 `cargo clippy --locked --all-targets --all-features -- -D warnings`
+- [ ] 已运行 `cargo test --locked --all-targets`（全离线 mock，无需真实 token）
+- [ ] 已运行 `cargo +1.89.0 check --locked --all-targets`（若本机已安装 Rust 1.89.0 toolchain）
 - [ ] 涉及 TUI 变更时，已运行并审阅快照与真实 PTY 测试
 
 ## 合规确认

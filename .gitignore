@@ -22,5 +22,6 @@ session*.json
 .neiro-*
 session*.json.lock
 qr.png
+neiro-qr.png
 *.snap.new
 .DS_Store

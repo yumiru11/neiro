@@ -148,16 +148,16 @@ fn app_with_songs(width: u16, height: u16, nerd: NerdFontMode) -> (App, Rect) {
         }),
     );
     let mut rgb = Vec::new();
-    for y in 0..24u32 {
-        for x in 0..24u32 {
-            rgb.extend_from_slice(&[(x * 10) as u8, (y * 10) as u8, 128]);
+    for y in 0..32u32 {
+        for x in 0..32u32 {
+            rgb.extend_from_slice(&[(x * 8) as u8, (y * 8) as u8, 128]);
         }
     }
     app.cover_cache.insert(
         key0,
         neiro::tui::state::CoverPreview::Ready(RgbPreview {
-            cols: 24,
-            rows: 24,
+            cols: 32,
+            rows: 32,
             orig_width: 500,
             orig_height: 500,
             rgb,
@@ -490,7 +490,14 @@ fn export_modal_draft_discard_vs_commit_and_dir_edit() {
 
     // 目录行内编辑：EditDir 内 Esc 只退出目录编辑而不关闭弹窗，Enter 提交 `~` 展开
     app.open_export_modal();
-    for _ in 0..10 {
+    for _ in 0..30 {
+        let on_dir = matches!(
+            &app.modal,
+            Some(Modal::ExportConfig { cursor, .. }) if Modal::is_export_field_editable_dir(*cursor)
+        );
+        if on_dir {
+            break;
+        }
         app.handle_key(code(KeyCode::Down), vp);
     }
     app.handle_key(code(KeyCode::Enter), vp);
@@ -681,4 +688,113 @@ fn preview_debounce_and_epoch_stale_responses_ignored() {
         app.quality_cache.get(&key0),
         Some(QualityPreview::Loading) | None
     ));
+}
+
+#[test]
+fn cover_tab_fits_standard_and_narrow_viewports() {
+    for (w, h, narrow_detail) in [
+        (80u16, 24u16, false),
+        (80, 25, false),
+        (80, 26, false),
+        (120, 32, false),
+        (60, 20, true),
+    ] {
+        let (mut app, _) = app_with_songs(w, h, NerdFontMode::Off);
+        app.detail_tab = DetailTab::Cover;
+        app.narrow_show_detail = narrow_detail;
+        let buf = render_buf(&app, w, h);
+        let text = buf_to_string(&buf);
+        assert!(text.contains("▀"), "{w}x{h} 应绘制封面半块像素：\n{text}");
+        assert!(
+            text.contains("封面原图 500×500"),
+            "{w}x{h} 应显示封面原图尺寸说明：\n{text}"
+        );
+        assert!(
+            !text.contains("封面预览超出当前面板尺寸"),
+            "{w}x{h} 不应拒画缩略封面：\n{text}"
+        );
+        assert_no_private_use(&buf, "cover");
+    }
+}
+
+#[test]
+fn mouse_wheel_over_detail_scrolls_detail_not_list_when_focus_in_list() {
+    let (mut app, vp) = app_with_songs(120, 20, NerdFontMode::On);
+    app.focus = neiro::tui::state::FocusPane::List;
+    app.selected = 0;
+    app.detail_tab = DetailTab::Info;
+    let regs = compute_regions(vp, ViewMode::Search, false).unwrap();
+    let det = regs.detail.unwrap();
+    let list = regs.list.unwrap();
+
+    app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: det.x + 4,
+            row: det.y + 6,
+            modifiers: KeyModifiers::NONE,
+        },
+        vp,
+    );
+    assert_eq!(app.selected, 0, "悬停在详情区滚轮不应移动左侧列表选中项");
+    assert_eq!(app.detail_scroll, 3, "悬停在详情区滚轮应滚动详情内容");
+
+    app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: det.x + 4,
+            row: det.y + 6,
+            modifiers: KeyModifiers::NONE,
+        },
+        vp,
+    );
+    assert_eq!(app.selected, 0);
+    assert_eq!(app.detail_scroll, 0);
+
+    app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: list.x + 4,
+            row: list.y + 5,
+            modifiers: KeyModifiers::NONE,
+        },
+        vp,
+    );
+    assert_eq!(
+        app.selected,
+        3.min(app.songs.len() - 1),
+        "列表区滚轮仍应移动列表选中项"
+    );
+}
+
+#[test]
+fn export_dir_edit_renders_slice_around_cursor() {
+    let (mut app, vp) = app_with_songs(120, 34, NerdFontMode::On);
+    app.open_export_modal();
+    for _ in 0..30 {
+        let on_dir = matches!(
+            &app.modal,
+            Some(Modal::ExportConfig { cursor, .. }) if Modal::is_export_field_editable_dir(*cursor)
+        );
+        if on_dir {
+            break;
+        }
+        app.handle_key(code(KeyCode::Down), vp);
+    }
+    app.handle_key(code(KeyCode::Enter), vp);
+    app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL), vp);
+    let long_dir = format!("0123456789{}TAILMARK", "a".repeat(60));
+    app.handle_paste(&long_dir);
+    app.handle_key(code(KeyCode::End), vp);
+
+    let buf = render_buf(&app, 120, 34);
+    let text = buf_to_string(&buf);
+    let row = text
+        .lines()
+        .find(|l| l.contains("输出目录"))
+        .expect("应渲染输出目录行");
+    assert!(
+        row.contains("TAILMARK"),
+        "目录行应显示光标附近的文本切片：{row}"
+    );
 }

@@ -6,7 +6,7 @@ use crate::downloader::{DownloadEvent, JobOverrides, download_one, summary_from_
 use crate::error::{Error, Result};
 use crate::model::QualityAccess;
 use crate::platform::Platform;
-use crate::qr::{render_qr_ansi, save_qr_png};
+use crate::qr::{render_qr_ansi, render_qr_plain, save_qr_png};
 use crate::quality::QualitySelection;
 use crate::session::SessionStore;
 use clap::{Args, Parser, Subcommand};
@@ -58,7 +58,7 @@ pub struct GlobalArgs {
     #[arg(long, global = true)]
     pub session_file: Option<PathBuf>,
 
-    /// HTTP/SOCKS5 代理地址（例如 http://127.0.0.1:7890）
+    /// HTTP/SOCKS5 代理地址（例如 http://127.0.0.1:7890；空白串表示强制直连并禁用环境代理）
     #[arg(long, global = true)]
     pub proxy: Option<String>,
 
@@ -85,8 +85,8 @@ pub struct DownloadFlags {
     #[arg(long, value_name = "128k|192k|256k|320k")]
     pub bitrate: Option<String>,
 
-    /// 声道处理：source 保留原声道数；2 将多声道（如 5.1 全景声 FLAC）下混为立体声
-    #[arg(long, value_name = "source|2")]
+    /// 声道处理：source 保留原声道数；stereo（或别名 2）将多声道（如 5.1 全景声 FLAC）下混为立体声
+    #[arg(long, value_name = "source|stereo")]
     pub channels: Option<String>,
 
     /// 禁用指定音质的跨档回退，并要求实测时长与已知曲目时长可比对
@@ -219,7 +219,7 @@ pub enum Command {
 
     /// 扫码登录（在终端显示二维码，仅保存对应平台的 token，权限 0600）
     Login {
-        /// 扫码等待超时秒数（默认 180）
+        /// 扫码等待超时秒数（默认 180，须大于 0）
         #[arg(long, default_value_t = 180)]
         timeout: u64,
         /// 可选：额外把二维码保存为 PNG 图片路径
@@ -260,10 +260,13 @@ pub enum Command {
     Privilege {
         #[arg(value_name = "KEYWORD", num_args = 0..)]
         query: Vec<String>,
+        /// 指定资源 hash 查询（不填则取关键词搜索结果第 1 条）
         #[arg(long)]
         hash: Option<String>,
+        /// 专辑数字 ID（仅与 --hash 配合时写入曲目 album_id，默认 0；关键词模式忽略）
         #[arg(long, default_value_t = 0)]
         album_id: u64,
+        /// 曲目参考时长秒数（仅与 --hash 配合且 >0 时覆盖参考时长；关键词模式忽略）
         #[arg(long)]
         duration: Option<u64>,
         #[arg(long)]
@@ -361,7 +364,11 @@ pub async fn run_cli(cli: Cli) -> Result<i32> {
             .clone()
             .or_else(|| cli.global.config.clone())
             .unwrap_or_else(crate::config::default_config_path);
-        AppConfig::default().save(&target, *force)?;
+        let mut cfg = AppConfig::default();
+        if let Some(platform) = cli.global.platform {
+            cfg.platform = platform;
+        }
+        cfg.save(&target, *force)?;
         println!("已写入配置文件：{}", target.display());
         return Ok(0);
     }
@@ -369,6 +376,34 @@ pub async fn run_cli(cli: Cli) -> Result<i32> {
     if cli.command.is_none() && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
     {
         println!("当前非交互式终端，未启动 TUI。使用 neiro --help 查看子命令。");
+        return Ok(1);
+    }
+
+    if matches!(&cli.command, Some(Command::Logout)) {
+        let cfg = AppConfig::load(cli.global.config.as_deref())?;
+        let platform = cli.global.platform.unwrap_or(cfg.platform);
+        let session_path = cli
+            .global
+            .session_file
+            .clone()
+            .unwrap_or_else(default_session_path);
+        let session = SessionStore::from_path(&session_path);
+        let backup = session.quarantine_corrupt()?;
+        let cleared = session.clear_platform(platform)?;
+        if let Some(bak) = backup {
+            println!(
+                "会话文件已损坏，原文件已备份到 {}，并重建了干净会话。",
+                bak.display()
+            );
+        }
+        println!(
+            "{}",
+            if cleared {
+                "已退出当前平台登录。"
+            } else {
+                "当前平台本来就没有登录凭证。"
+            }
+        );
         return Ok(0);
     }
 
@@ -379,18 +414,6 @@ pub async fn run_cli(cli: Cli) -> Result<i32> {
     }) = &cli.command
     {
         return cmd_status(None, &ctx, *json).await;
-    }
-    if matches!(&cli.command, Some(Command::Logout)) {
-        let cleared = ctx.session.clear_platform(ctx.platform)?;
-        println!(
-            "{}",
-            if cleared {
-                "已退出当前平台登录。"
-            } else {
-                "当前平台本来就没有登录凭证。"
-            }
-        );
-        return Ok(0);
     }
     let client = build_client(&ctx)?;
 
@@ -456,12 +479,20 @@ pub async fn run_cli(cli: Cli) -> Result<i32> {
                 duration,
             )
             .await?;
-            let membership = client.union_vip().await.ok();
+            let (membership, membership_error) = match client.union_vip().await {
+                Ok(m) => (Some(m), None),
+                Err(e @ Error::SsaRequired(_)) => return Err(e),
+                Err(e) => {
+                    eprintln!("提示：会员状态查询失败，预检按会员状态未知处理：{e}");
+                    (None, Some(e.to_string()))
+                }
+            };
             let access = client.privilege(&song, membership.as_ref()).await?;
             if json {
                 let out = serde_json::json!({
                     "song": song,
-                    "membership": membership.map(|m| m.label()),
+                    "membership": membership.as_ref().map(|m| m.label()),
+                    "membership_error": membership_error,
                     "qualities": access,
                 });
                 println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
@@ -506,6 +537,11 @@ async fn cmd_login(
     qr_png: Option<&std::path::Path>,
     force: bool,
 ) -> Result<()> {
+    if timeout_secs == 0 {
+        return Err(Error::InvalidArgument(
+            "login --timeout 必须大于 0 秒".into(),
+        ));
+    }
     let existing = client.session.snapshot(client.platform())?;
     if existing.is_logged_in() && !force {
         println!(
@@ -522,12 +558,18 @@ async fn cmd_login(
         client.platform().app_name()
     );
     let qr_png_owned = qr_png.map(PathBuf::from);
-    let timeout = Duration::from_secs(timeout_secs.max(10));
+    let timeout = Duration::from_secs(timeout_secs);
+    let stdout_is_tty = std::io::stdout().is_terminal();
     let sess = client
         .login_qr(timeout, move |ev| match ev {
             QrEvent::Created { url, .. } => {
                 println!("扫码链接：{url}");
-                match render_qr_ansi(&url) {
+                let rendered = if stdout_is_tty {
+                    render_qr_ansi(&url)
+                } else {
+                    render_qr_plain(&url)
+                };
+                match rendered {
                     Ok(blocks) => println!("\n{blocks}"),
                     Err(e) => eprintln!("终端二维码渲染失败：{e}"),
                 }
@@ -564,9 +606,20 @@ async fn cmd_status(client: Option<&KugouClient>, ctx: &CliContext, json: bool) 
     let logged_in = sess.as_ref().is_some_and(|s| s.is_logged_in());
     let userid = sess.as_ref().map_or(0, |s| s.userid);
     let dfid_ready = sess.as_ref().is_some_and(|s| !s.dfid.is_empty());
-    let membership = match client {
-        Some(client) if logged_in => Some(client.union_vip().await?),
-        _ => None,
+    let (membership, membership_error) = match client {
+        Some(client) if logged_in => match client.union_vip().await {
+            Ok(m) => (Some(m), None),
+            Err(e) => {
+                if !json && matches!(e, Error::AuthExpired(_)) {
+                    eprintln!(
+                        "提示：登录凭证可能已失效，可执行 neiro --platform {} login --force 重新扫码。",
+                        ctx.platform.as_str()
+                    );
+                }
+                (None, Some(e.to_string()))
+            }
+        },
+        _ => (None, None),
     };
     if json {
         let out = serde_json::json!({
@@ -578,6 +631,7 @@ async fn cmd_status(client: Option<&KugouClient>, ctx: &CliContext, json: bool) 
             "dfid_ready": dfid_ready,
             "nickname": sess.and_then(|s| s.nickname),
             "membership": membership.as_ref().map(|m| m.label()),
+            "membership_error": membership_error,
         });
         println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
         return Ok(0);
@@ -612,6 +666,8 @@ async fn cmd_status(client: Option<&KugouClient>, ctx: &CliContext, json: bool) 
     );
     if let Some(m) = &membership {
         println!("会员状态     : {}", m.label());
+    } else if let Some(err) = &membership_error {
+        println!("会员状态     : 查询失败（{err}）");
     }
     Ok(0)
 }
@@ -645,14 +701,14 @@ async fn fetch_song_by_hash(
     hash: &str,
     album_id: u64,
 ) -> Result<crate::model::Song> {
-    let hash = hash.trim();
+    let hash = hash.trim().to_ascii_lowercase();
     if hash.len() != 32 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(Error::InvalidArgument(
             "--hash 需要 32 位十六进制资源标识".into(),
         ));
     }
     let mut song = crate::model::Song {
-        hash: hash.trim().to_string(),
+        hash: hash.clone(),
         hashes: std::collections::BTreeMap::new(),
         title: format!("未知曲目 {}", hash.chars().take(8).collect::<String>()),
         artist: String::new(),
@@ -667,8 +723,7 @@ async fn fetch_song_by_hash(
         sizes: Default::default(),
         bitrate_hint: Default::default(),
     };
-    song.hashes.insert("128".into(), hash.trim().to_string());
-    // 通过权益接口补充 128 hash 对应的真实曲名/歌手/专辑信息
+    // 通过权益接口补充该 hash 对应的真实曲名/歌手/专辑与各音质资源 hash
     let details = client
         .send_json(
             crate::api::ApiRequest::post(
@@ -691,7 +746,7 @@ async fn fetch_song_by_hash(
         .await;
     let details = match details {
         Ok(details) => Some(details),
-        Err(e @ (Error::SsaRequired(_) | Error::AuthExpired(_))) => return Err(e),
+        Err(e @ Error::SsaRequired(_)) => return Err(e),
         Err(_) => None,
     };
     if let Some(val) = details
@@ -699,9 +754,12 @@ async fn fetch_song_by_hash(
             .get("data")
             .and_then(|v| v.as_array())
             .and_then(|items| {
-                items.iter().find(|item| {
-                    crate::model::loose_str(item.get("hash")).eq_ignore_ascii_case(hash)
-                })
+                items
+                    .iter()
+                    .find(|item| {
+                        crate::model::loose_str(item.get("hash")).eq_ignore_ascii_case(&hash)
+                    })
+                    .or_else(|| items.first())
             })
     {
         song.duration_ms = crate::model::loose_u64(item.get("duration_ms"));
@@ -751,6 +809,39 @@ async fn fetch_song_by_hash(
                 .filter(|s| s.starts_with("http"))
         {
             song.cover_url = Some(img);
+        }
+        if let Some(goods) = item.get("relate_goods").and_then(|v| v.as_array()) {
+            let mut fallback_128 = None;
+            for g in goods {
+                let qname = crate::model::loose_str(g.get("quality"));
+                let Ok(q) = qname.parse::<crate::quality::Quality>() else {
+                    continue;
+                };
+                let gh = crate::model::loose_str(g.get("hash")).to_ascii_lowercase();
+                if gh.is_empty() {
+                    continue;
+                }
+                if q == crate::quality::Quality::K128 {
+                    let ext = g
+                        .get("info")
+                        .map(|i| crate::model::loose_str(i.get("extname")))
+                        .unwrap_or_default();
+                    if ext.eq_ignore_ascii_case("mp3")
+                        || crate::model::loose_i64(g.get("level")) == 2
+                    {
+                        song.hashes.entry("128".into()).or_insert(gh);
+                    } else if fallback_128.is_none() {
+                        fallback_128 = Some(gh);
+                    }
+                } else {
+                    song.hashes.entry(q.as_param().to_string()).or_insert(gh);
+                }
+            }
+            if !song.hashes.contains_key("128")
+                && let Some(h128) = fallback_128
+            {
+                song.hashes.insert("128".into(), h128);
+            }
         }
     }
     Ok(song)
@@ -883,7 +974,7 @@ async fn cmd_download(
         limit,
         dry_run,
     } = targets;
-    let mut songs: Vec<crate::model::Song> = Vec::new();
+    let mut songs: Vec<(crate::model::Song, Option<String>)> = Vec::new();
     if !hashes.is_empty() {
         if !query.is_empty() {
             return Err(Error::InvalidArgument(
@@ -892,8 +983,12 @@ async fn cmd_download(
         }
         let mut seen = std::collections::HashSet::new();
         for h in hashes {
-            if seen.insert(h.trim().to_ascii_lowercase()) {
-                songs.push(fetch_song_by_hash(client, &h, 0).await?);
+            let h_clean = h.trim().to_ascii_lowercase();
+            if seen.insert(h_clean.clone()) {
+                songs.push((
+                    fetch_song_by_hash(client, &h_clean, 0).await?,
+                    Some(h_clean),
+                ));
             }
         }
     } else {
@@ -922,7 +1017,7 @@ async fn cmd_download(
             return Err(Error::InvalidArgument("搜索无结果".into()));
         }
         if all {
-            songs = found;
+            songs = found.into_iter().map(|s| (s, None)).collect();
         } else {
             for idx in indices {
                 let s = found.get(idx - 1).ok_or_else(|| {
@@ -931,7 +1026,7 @@ async fn cmd_download(
                         found.len()
                     ))
                 })?;
-                songs.push(s.clone());
+                songs.push((s.clone(), None));
             }
         }
     }
@@ -940,9 +1035,15 @@ async fn cmd_download(
     if dry_run {
         let selection = job_cfg.quality.parse::<QualitySelection>()?;
         let mut failed = false;
-        for song in &songs {
-            let (candidates, warnings) =
-                crate::downloader::plan_candidates(client, song, selection, job_cfg, None).await?;
+        for (song, pinned) in &songs {
+            let (candidates, warnings) = crate::downloader::plan_candidates(
+                client,
+                song,
+                selection,
+                job_cfg,
+                pinned.as_deref(),
+            )
+            .await?;
             for warning in warnings {
                 eprintln!("提示：{warning}");
             }
@@ -974,7 +1075,7 @@ async fn cmd_download(
                         resolved = true;
                         break;
                     }
-                    Err(e @ (Error::SsaRequired(_) | Error::AuthExpired(_))) => return Err(e),
+                    Err(e @ Error::SsaRequired(_)) => return Err(e),
                     Err(e) => eprintln!(
                         "[未取到] {} · {}：{e}",
                         song.title,
@@ -1003,9 +1104,10 @@ async fn cmd_download(
 
     let task_futures: Vec<_> = songs
         .into_iter()
-        .map(|song| {
+        .map(|(song, pinned_hash)| {
             let mut ov = base_ov.clone();
             ov.track_no = song.track_no;
+            ov.pinned_hash = pinned_hash;
             let tc = client;
             let cancel_child = cancel.child_token();
             let done_counter = finished_count.clone();
@@ -1149,9 +1251,6 @@ fn print_cli_progress(
             if multi {
                 eprintln!("  [{label}] 使用音质 {}（{} 通道）", quality.label(), route);
             }
-        }
-        DownloadEvent::Warning(_) => {
-            // 结果与汇总里统一打印，避免多任务交错刷屏
         }
     }
 }

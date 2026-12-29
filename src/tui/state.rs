@@ -163,7 +163,7 @@ impl ExportSettings {
             embed_cover: cfg.embed_cover,
             save_cover: cfg.save_cover,
             overwrite: cfg.overwrite,
-            fallback: cfg.fallback && !cfg.strict,
+            fallback: cfg.fallback,
             strict: cfg.strict,
             output_dir: cfg.output_dir.clone(),
             bitrate: cfg.bitrate.clone(),
@@ -182,7 +182,7 @@ impl ExportSettings {
         ov.save_cover = self.save_cover;
         ov.overwrite = self.overwrite;
         ov.fallback = self.fallback;
-        ov.strict = self.strict && !self.fallback;
+        ov.strict = self.strict;
         ov.output_dir = self.output_dir.clone();
         ov
     }
@@ -290,6 +290,7 @@ pub enum Modal {
         cursor: usize,
         edit_dir: bool,
         dir_buf: String,
+        dir_cursor: usize,
         targets: Vec<Song>,
     },
     Login {
@@ -308,8 +309,10 @@ pub enum Modal {
     },
 }
 
+pub const SEARCH_PAGE_SIZE: u32 = 30;
+
 impl Modal {
-    pub const EXPORT_FIELDS: [&'static str; 11] = [
+    pub const EXPORT_FIELDS: [&'static str; 12] = [
         "导出格式",
         "音质策略",
         "声道处理",
@@ -319,12 +322,15 @@ impl Modal {
         "另存封面",
         "覆盖已有文件",
         "允许降档回退",
+        "严格模式",
         "MP3 码率",
         "输出目录",
     ];
 
+    pub const DIR_FIELD: usize = 11;
+
     pub const fn is_export_field_editable_dir(field: usize) -> bool {
-        field == 10
+        field == Self::DIR_FIELD
     }
 }
 
@@ -394,13 +400,7 @@ pub enum AppEvent {
     },
     LoginFinished {
         id: u64,
-        result: Result<
-            (
-                crate::session::PlatformSession,
-                Option<crate::model::AccountVipStatus>,
-            ),
-            String,
-        >,
+        result: Result<crate::session::PlatformSession, String>,
         cancelled: bool,
     },
     DownloadProgress {
@@ -1019,13 +1019,11 @@ impl App {
                     return Vec::new();
                 }
                 match result {
-                    Ok((sess, vip)) => {
+                    Ok(sess) => {
                         self.invalidate_account_previews();
                         self.selection_changed_at = Instant::now();
                         self.set_account_snapshot(sess.is_logged_in(), sess.userid);
-                        self.vip_label = vip
-                            .map(|v| v.label())
-                            .unwrap_or_else(|| "已登录（会员状态待刷新）".into());
+                        self.vip_label = "已登录（会员状态待刷新）".into();
                         self.modal = None;
                         self.status_message = format!(
                             "{} 扫码登录成功（userid={}）",
@@ -1088,7 +1086,6 @@ impl App {
                             task.total = total;
                             task.speed_bps = speed_bps;
                         }
-                        DownloadEvent::Warning(w) => task.warnings.push(w),
                     }
                 }
             }
@@ -1161,6 +1158,7 @@ impl App {
             cursor: 0,
             edit_dir: false,
             dir_buf: String::new(),
+            dir_cursor: 0,
             targets,
         });
     }
@@ -1193,13 +1191,14 @@ impl App {
         } else if let Some(Modal::ExportConfig {
             edit_dir: true,
             dir_buf,
+            dir_cursor,
             ..
         }) = self.modal.as_mut()
         {
-            // 导出弹窗的目录行编辑同样支持括号粘贴，过滤控制字符并限制长度
-            for c in text.chars().filter(|c| !c.is_control()).take(512) {
-                dir_buf.push(c);
-            }
+            // 导出弹窗的目录行编辑同样支持括号粘贴，过滤控制字符并限制单次长度
+            let piece: String = text.chars().filter(|c| !c.is_control()).take(512).collect();
+            dir_buf.insert_str(*dir_cursor, &piece);
+            *dir_cursor += piece.len();
         }
         Vec::new()
     }
@@ -1279,10 +1278,8 @@ impl App {
                 if detail_focused {
                     self.detail_scroll = self.detail_scroll.saturating_add(8);
                 } else if self.view == ViewMode::Search
-                    && self.page * 30 + 30 <= 300
                     && self.selected + 10 >= self.songs.len().saturating_sub(2)
-                    && !self.songs.is_empty()
-                    && self.songs.len() >= 30
+                    && self.songs.len() >= SEARCH_PAGE_SIZE as usize
                     && !self.searching
                 {
                     let next_page = self.page + 1;
@@ -1731,6 +1728,7 @@ impl App {
             cursor,
             edit_dir,
             dir_buf,
+            dir_cursor,
             targets,
         }) = self.modal.as_mut()
         {
@@ -1739,6 +1737,7 @@ impl App {
                     && matches!(key.code, KeyCode::Char('u') | KeyCode::Char('U'))
                 {
                     dir_buf.clear();
+                    *dir_cursor = 0;
                     return Vec::new();
                 }
                 match key.code {
@@ -1748,10 +1747,11 @@ impl App {
                     KeyCode::Enter => {
                         let trimmed = dir_buf.trim();
                         if !trimmed.is_empty() {
-                            let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
-                                dirs::home_dir()
-                                    .unwrap_or_else(|| PathBuf::from("."))
-                                    .join(rest)
+                            let home = || dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+                            let expanded = if trimmed == "~" {
+                                home()
+                            } else if let Some(rest) = trimmed.strip_prefix("~/") {
+                                home().join(rest)
                             } else {
                                 PathBuf::from(trimmed)
                             };
@@ -1760,13 +1760,30 @@ impl App {
                         *edit_dir = false;
                     }
                     KeyCode::Backspace => {
-                        dir_buf.pop();
+                        if *dir_cursor > 0 {
+                            let prev = prev_char_boundary(dir_buf, *dir_cursor);
+                            dir_buf.drain(prev..*dir_cursor);
+                            *dir_cursor = prev;
+                        }
                     }
+                    KeyCode::Delete => {
+                        let next = next_char_boundary(dir_buf, *dir_cursor);
+                        dir_buf.drain(*dir_cursor..next);
+                    }
+                    KeyCode::Left => {
+                        *dir_cursor = prev_char_boundary(dir_buf, *dir_cursor);
+                    }
+                    KeyCode::Right => {
+                        *dir_cursor = next_char_boundary(dir_buf, *dir_cursor);
+                    }
+                    KeyCode::Home => *dir_cursor = 0,
+                    KeyCode::End => *dir_cursor = dir_buf.len(),
                     KeyCode::Char(c)
                         if !key.modifiers.contains(KeyModifiers::CONTROL)
                             && !key.modifiers.contains(KeyModifiers::ALT) =>
                     {
-                        dir_buf.push(c);
+                        dir_buf.insert(*dir_cursor, c);
+                        *dir_cursor += c.len_utf8();
                     }
                     _ => {}
                 }
@@ -1791,11 +1808,13 @@ impl App {
                 KeyCode::Char('i') if Modal::is_export_field_editable_dir(*cursor) => {
                     *edit_dir = true;
                     *dir_buf = draft.output_dir.display().to_string();
+                    *dir_cursor = dir_buf.len();
                 }
                 KeyCode::Enter => {
                     if Modal::is_export_field_editable_dir(*cursor) {
                         *edit_dir = true;
                         *dir_buf = draft.output_dir.display().to_string();
+                        *dir_cursor = dir_buf.len();
                     } else {
                         emit_enqueue = Some((draft.clone(), targets.clone()));
                     }
@@ -1836,32 +1855,29 @@ impl App {
                 if regions
                     .detail
                     .is_some_and(|r| point_in(r, ev.column, ev.row))
-                    && (self.focus == FocusPane::Detail || self.narrow_show_detail)
                 {
                     self.detail_scroll = self.detail_scroll.saturating_sub(3);
-                } else {
-                    self.move_selection(-3);
+                    self.update_scroll(viewport);
                     return Vec::new();
                 }
+                self.move_selection(-3);
             }
             MouseEventKind::ScrollDown => {
                 if regions
                     .detail
                     .is_some_and(|r| point_in(r, ev.column, ev.row))
-                    && (self.focus == FocusPane::Detail || self.narrow_show_detail)
                 {
                     self.detail_scroll = self.detail_scroll.saturating_add(3);
-                } else {
-                    self.move_selection(3);
+                    self.update_scroll(viewport);
                     return Vec::new();
                 }
+                self.move_selection(3);
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                if let Some(sb) = regions
+                if regions
                     .search_box
-                    .filter(|r| point_in(*r, ev.column, ev.row))
+                    .is_some_and(|r| point_in(r, ev.column, ev.row))
                 {
-                    let _ = sb;
                     self.input_mode = true;
                     self.view = ViewMode::Search;
                     self.focus = FocusPane::List;
@@ -1989,7 +2005,8 @@ fn cycle_export_field(draft: &mut ExportSettings, field: usize, dir: i32) {
         6 => draft.save_cover = !draft.save_cover,
         7 => draft.overwrite = !draft.overwrite,
         8 => draft.fallback = !draft.fallback,
-        9 => {
+        9 => draft.strict = !draft.strict,
+        10 => {
             const RATES: [&str; 4] = ["320k", "256k", "192k", "128k"];
             let pos = RATES.iter().position(|r| *r == draft.bitrate).unwrap_or(0);
             let next = if forward {
@@ -2184,9 +2201,10 @@ mod tests {
 
         let commands = app.apply_event(AppEvent::LoginFinished {
             id: app.login_generation,
-            result: Ok((session, None)),
+            result: Ok(session),
             cancelled: false,
         });
+        assert_eq!(app.vip_label, "已登录（会员状态待刷新）");
         assert!(matches!(
             commands.as_slice(),
             [AppCommand::RefreshAccount { after_login: true }]
@@ -2305,5 +2323,196 @@ mod tests {
             assert!(UnicodeWidthStr::width(slice.as_str()) <= 12);
             assert!(col < 12);
         }
+    }
+
+    fn press_code(app: &mut App, code: KeyCode, area: Rect) -> Vec<AppCommand> {
+        app.handle_key(KeyEvent::new(code, KeyModifiers::NONE), area)
+    }
+
+    fn move_export_cursor_to(app: &mut App, target: usize, area: Rect) {
+        for _ in 0..50 {
+            let cur = match &app.modal {
+                Some(Modal::ExportConfig { cursor, .. }) => *cursor,
+                other => panic!("应处于导出弹窗，实际 {other:?}"),
+            };
+            if cur == target {
+                return;
+            }
+            press_code(
+                app,
+                if cur < target {
+                    KeyCode::Down
+                } else {
+                    KeyCode::Up
+                },
+                area,
+            );
+        }
+        panic!("未能在限定步数内移动到导出字段 {target}");
+    }
+
+    fn draft_of(app: &App) -> &ExportSettings {
+        match &app.modal {
+            Some(Modal::ExportConfig { draft, .. }) => draft,
+            other => panic!("应处于导出弹窗，实际 {other:?}"),
+        }
+    }
+
+    fn dir_buf_of(app: &App) -> &str {
+        match &app.modal {
+            Some(Modal::ExportConfig { dir_buf, .. }) => dir_buf.as_str(),
+            other => panic!("应处于导出弹窗，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn export_settings_keep_strict_and_fallback_independent() {
+        let cfg = AppConfig {
+            strict: true,
+            fallback: true,
+            ..AppConfig::default()
+        };
+        let s = ExportSettings::from_config(&cfg);
+        assert!(
+            s.strict && s.fallback,
+            "from_config 不得隐藏 cfg 中已开启的 fallback"
+        );
+        let ov = s.to_overrides(&cfg);
+        assert!(
+            ov.strict && ov.fallback,
+            "to_overrides 不得因 fallback 静默关闭 strict"
+        );
+
+        let strict_idx = Modal::EXPORT_FIELDS
+            .iter()
+            .position(|f| *f == "严格模式")
+            .expect("导出设置弹窗应提供独立的严格模式字段");
+        let fallback_idx = Modal::EXPORT_FIELDS
+            .iter()
+            .position(|f| *f == "允许降档回退")
+            .unwrap();
+        let dir_idx = Modal::EXPORT_FIELDS
+            .iter()
+            .position(|f| *f == "输出目录")
+            .unwrap();
+        assert!(Modal::is_export_field_editable_dir(dir_idx));
+
+        let mut app = App::new(&AppConfig::default());
+        let area = Rect::new(0, 0, 120, 32);
+        app.songs = sample_songs(1);
+        app.settings.strict = false;
+        app.settings.fallback = false;
+        app.open_export_modal();
+
+        move_export_cursor_to(&mut app, fallback_idx, area);
+        press_code(&mut app, KeyCode::Right, area);
+        assert!(draft_of(&app).fallback && !draft_of(&app).strict);
+
+        move_export_cursor_to(&mut app, strict_idx, area);
+        press_code(&mut app, KeyCode::Right, area);
+        assert!(
+            draft_of(&app).strict && draft_of(&app).fallback,
+            "切换 strict 不应改动 fallback"
+        );
+
+        move_export_cursor_to(&mut app, fallback_idx, area);
+        press_code(&mut app, KeyCode::Right, area);
+        assert!(
+            !draft_of(&app).fallback && draft_of(&app).strict,
+            "切换 fallback 不应关掉 strict"
+        );
+        assert!(draft_of(&app).to_overrides(&app.base_cfg).strict);
+    }
+
+    #[test]
+    fn export_dir_edit_expands_lone_tilde_and_supports_cursor_editing() {
+        let mut app = App::new(&AppConfig::default());
+        let area = Rect::new(0, 0, 120, 32);
+        app.songs = sample_songs(1);
+        app.open_export_modal();
+        let dir_idx = Modal::EXPORT_FIELDS
+            .iter()
+            .position(|f| *f == "输出目录")
+            .unwrap();
+        move_export_cursor_to(&mut app, dir_idx, area);
+
+        press_code(&mut app, KeyCode::Enter, area);
+        app.handle_key(
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            area,
+        );
+        for ch in "~".chars() {
+            app.handle_key(key(ch), area);
+        }
+        press_code(&mut app, KeyCode::Enter, area);
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        assert_eq!(
+            draft_of(&app).output_dir,
+            home,
+            "单独 `~` 应展开为用户主目录"
+        );
+        assert!(matches!(
+            &app.modal,
+            Some(Modal::ExportConfig {
+                edit_dir: false,
+                ..
+            })
+        ));
+
+        press_code(&mut app, KeyCode::Enter, area);
+        app.handle_key(
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            area,
+        );
+        for ch in "/目录a".chars() {
+            app.handle_key(key(ch), area);
+        }
+        assert_eq!(dir_buf_of(&app), "/目录a");
+        press_code(&mut app, KeyCode::Left, area);
+        press_code(&mut app, KeyCode::Backspace, area);
+        app.handle_key(key('X'), area);
+        assert_eq!(
+            dir_buf_of(&app),
+            "/目Xa",
+            "Left 后 Backspace 应删除光标左侧字符"
+        );
+        app.handle_paste("贴");
+        assert_eq!(dir_buf_of(&app), "/目X贴a", "粘贴应插入光标处而非末尾");
+        press_code(&mut app, KeyCode::Home, area);
+        press_code(&mut app, KeyCode::Delete, area);
+        assert_eq!(
+            dir_buf_of(&app),
+            "目X贴a",
+            "Home 后 Delete 应删除光标处字符"
+        );
+        press_code(&mut app, KeyCode::End, area);
+        app.handle_key(key('!'), area);
+        assert_eq!(dir_buf_of(&app), "目X贴a!");
+
+        press_code(&mut app, KeyCode::Esc, area);
+        assert_eq!(
+            draft_of(&app).output_dir,
+            home,
+            "目录编辑 Esc 应丢弃本次未提交修改"
+        );
+    }
+
+    #[test]
+    fn page_down_fetches_next_page_beyond_ten_pages() {
+        let mut app = App::new(&AppConfig::default());
+        let area = Rect::new(0, 0, 120, 30);
+        app.songs = sample_songs(30);
+        app.view = ViewMode::Search;
+        app.focus = FocusPane::List;
+        app.current_query = "晴天".into();
+        app.page = 10;
+        app.selected = 28;
+        app.searching = false;
+        let cmds = press_code(&mut app, KeyCode::PageDown, area);
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, AppCommand::Search { page: 11, .. })),
+            "第 10 页满 30 条结果且光标接近底部时仍应请求第 11 页"
+        );
     }
 }

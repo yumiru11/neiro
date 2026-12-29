@@ -676,9 +676,9 @@ async fn pty_nerd_font_off_qr_modal_and_sigterm_restores_terminal() {
     tokio::task::spawn_blocking(move || {
         let mut pty = PtyHarness::spawn(&args, &cwd, &home, 34, 120);
 
-        // 1. Nerd Font Off：右上角显示 ASCII 标识，主屏幕无私用区图标
+        // 1. Nerd Font Off：右上角显示 NF:关 标识，主屏幕无私用区图标
         let initial = pty.wait_screen(Duration::from_secs(10), "Nerd Off 初始界面", |s| {
-            s.contains("酷狗音质下载终端") && s.contains("ASCII")
+            s.contains("酷狗音质下载终端") && s.contains("NF:关")
         });
         assert!(
             !initial.chars().any(is_private_use),

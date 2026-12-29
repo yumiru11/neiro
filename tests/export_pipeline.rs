@@ -965,3 +965,488 @@ async fn search_parsing_and_probe_helpers_consistent() {
     let p = probe_audio(&media_samples().flac).await.unwrap();
     assert_eq!(p.codec, "flac");
 }
+
+#[test]
+fn write_tags_preserves_unspecified_existing_tags_and_does_not_duplicate_frames() {
+    use lofty::config::WriteOptions;
+    use lofty::file::TaggedFileExt;
+    use lofty::id3::v2::{Frame, FrameId, Id3v2Tag, TextInformationFrame};
+    use lofty::ogg::tag::VorbisComments;
+    use lofty::tag::{ItemKey, TagExt, TagType};
+    use std::borrow::Cow;
+
+    let samples = media_samples();
+    let cover = neiro::metadata::validate_cover(&MediaSamples::bytes(&samples.cover_jpg)).unwrap();
+
+    // MP3：原有 TIT2/TPE1/TCON/TDRC/USLT/封面齐全时，仅更新非空字段且不重复插入同名帧
+    let mp3_path = samples.mp3_128.with_file_name("tag_preserve.mp3");
+    std::fs::copy(&samples.mp3_128, &mp3_path).unwrap();
+    let seed_meta = neiro::metadata::TagMetadata {
+        title: "旧标题".into(),
+        artist: "旧歌手".into(),
+        album: "旧专辑".into(),
+        year: Some("2019".into()),
+        track: Some(3),
+        hash: "oldhash".into(),
+        quality_label: "MP3 128kbps".into(),
+    };
+    neiro::metadata::write_tags(
+        &mp3_path,
+        "mp3",
+        &seed_meta,
+        Some("[00:00.00]原有歌词"),
+        Some(&cover),
+    )
+    .unwrap();
+    let seeded_file = lofty::read_from_path(&mp3_path).unwrap();
+    let mut id3 = Id3v2Tag::from(
+        seeded_file
+            .tag(TagType::Id3v2)
+            .expect("初始写入应生成 ID3v2")
+            .clone(),
+    );
+    id3.insert(Frame::Text(TextInformationFrame::new(
+        FrameId::Valid(Cow::Borrowed("TCON")),
+        lofty::TextEncoding::UTF8,
+        "Rock".to_string(),
+    )));
+    id3.save_to_path(&mp3_path, WriteOptions::new().use_id3v23(true))
+        .unwrap();
+
+    let update_meta = neiro::metadata::TagMetadata {
+        title: "新标题".into(),
+        artist: String::new(),
+        album: String::new(),
+        year: None,
+        track: None,
+        hash: "newhash".into(),
+        quality_label: "MP3 128kbps".into(),
+    };
+    neiro::metadata::write_tags(&mp3_path, "mp3", &update_meta, None, None).unwrap();
+
+    let after = lofty::read_from_path(&mp3_path).unwrap();
+    let tag = after.tag(TagType::Id3v2).expect("MP3 应有 ID3v2 标签");
+    assert_eq!(tag.get_string(ItemKey::TrackTitle), Some("新标题"));
+    assert_eq!(
+        tag.get_items(ItemKey::TrackTitle).count(),
+        1,
+        "TIT2 不得重复"
+    );
+    assert_eq!(
+        tag.get_string(ItemKey::TrackArtist),
+        Some("旧歌手"),
+        "空 artist 不应清空原标签"
+    );
+    assert_eq!(
+        tag.get_string(ItemKey::Genre),
+        Some("Rock"),
+        "不得丢失原有流派"
+    );
+    assert_eq!(
+        tag.get_string(ItemKey::RecordingDate),
+        Some("2019"),
+        "不得丢失原年份"
+    );
+    assert_eq!(
+        tag.get_string(ItemKey::TrackNumber),
+        Some("3"),
+        "未传新曲目号时保留原值"
+    );
+    assert_eq!(
+        tag.get_string(ItemKey::UnsyncLyrics),
+        Some("[00:00.00]原有歌词"),
+        "未传新歌词时应保留原内嵌歌词"
+    );
+    assert_eq!(tag.pictures().len(), 1, "未传新封面时应保留原封面");
+    let id3_after = Id3v2Tag::from(tag.clone());
+    assert_eq!(
+        id3_after.get_user_text("KUGOU_HASH"),
+        Some("newhash"),
+        "自定义 TXXX 应更新且不重复"
+    );
+
+    // FLAC：保留原流派、年份、歌词与原封面
+    let flac_path = samples.flac.with_file_name("tag_preserve.flac");
+    std::fs::copy(&samples.flac, &flac_path).unwrap();
+    neiro::metadata::write_tags(
+        &flac_path,
+        "flac",
+        &seed_meta,
+        Some("[00:00.00]原有歌词"),
+        Some(&cover),
+    )
+    .unwrap();
+    let mut vc = {
+        let seeded = lofty::read_from_path(&flac_path).unwrap();
+        seeded
+            .tag(TagType::VorbisComments)
+            .map(|t| VorbisComments::from(t.clone()))
+            .unwrap_or_default()
+    };
+    vc.insert("GENRE".to_string(), "Rock".to_string());
+    vc.save_to_path(&flac_path, WriteOptions::new()).unwrap();
+    neiro::metadata::write_tags(&flac_path, "flac", &update_meta, None, None).unwrap();
+    let flac_after = lofty::read_from_path(&flac_path).unwrap();
+    let vc_tag = flac_after.tag(TagType::VorbisComments).unwrap();
+    assert_eq!(vc_tag.get_string(ItemKey::TrackTitle), Some("新标题"));
+    assert_eq!(vc_tag.get_string(ItemKey::Genre), Some("Rock"));
+    assert_eq!(vc_tag.get_string(ItemKey::RecordingDate), Some("2019"));
+    assert_eq!(
+        vc_tag.get_string(ItemKey::Lyrics),
+        Some("[00:00.00]原有歌词")
+    );
+    assert_eq!(vc_tag.pictures().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn m4a_source_export_writes_tags_lyrics_and_cover_with_truthful_flags() {
+    let dir = TempDir::new().unwrap();
+    let m4a_path = dir.path().join("sample.m4a");
+    let status = std::process::Command::new("timeout")
+        .args(["-k", "2s", "30s", "ffmpeg", "-nostdin", "-y", "-v", "error"])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=10",
+            "-ar",
+            "44100",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+        ])
+        .arg(&m4a_path)
+        .status()
+        .expect("运行 ffmpeg 生成 m4a");
+    assert!(status.success(), "ffmpeg 生成 m4a 失败");
+    let m4a_bytes = std::fs::read(&m4a_path).unwrap();
+
+    let song = good_song();
+    let server = common::spawn_mock(move |req: &MockRequest| {
+        if req.path == "/v5/url" {
+            let base = req_base_url(req);
+            let h = req.query_param("hash").unwrap_or("");
+            return MockResponse::json(&json!({
+                "status": 1,
+                "error_code": 0,
+                "data": {"status": 1, "hash": h, "extName": "m4a", "url": [format!("{base}/media/a.m4a")]}
+            }));
+        }
+        if req.path == "/media/a.m4a" {
+            return MockResponse::bytes(200, "audio/mp4", m4a_bytes.clone());
+        }
+        if let Some(r) = standard_mock_router(
+            req,
+            &song,
+            &MediaSamples::bytes(&media_samples().cover_jpg),
+            Some(&lrc_text("晴天", "周杰伦")),
+        ) {
+            return r;
+        }
+        MockResponse::not_found()
+    })
+    .await;
+
+    let client = mock_client(&server, dir.path(), OutputFormat::Source);
+    let mut ov = JobOverrides::from_config(&client.cfg);
+    ov.selection = QualitySelection::One(Quality::K128);
+    ov.format = OutputFormat::Source;
+    let out = download_one(
+        &client,
+        &good_song(),
+        &ov,
+        &|_| {},
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("m4a format=source 导出应成功");
+    assert_eq!(out.container, "m4a");
+    assert!(!out.transcoded);
+    assert!(
+        out.tags_written,
+        "m4a 应支持内嵌标签，tags_written 应为 true"
+    );
+    assert!(
+        out.lyrics_embedded,
+        "m4a 应内嵌歌词，lyrics_embedded 应为 true"
+    );
+    assert!(
+        out.cover_embedded,
+        "m4a 应内嵌封面，cover_embedded 应为 true"
+    );
+    assert!(
+        out.warnings.iter().all(|w| !w.contains("不支持")),
+        "m4a 支持内嵌标签后不应再提示不支持：{:?}",
+        out.warnings
+    );
+
+    let tagged = lofty::read_from_path(&out.path).unwrap();
+    let ilst = tagged
+        .tag(lofty::tag::TagType::Mp4Ilst)
+        .expect("m4a 应有 Ilst 标签");
+    assert_eq!(
+        ilst.get_string(lofty::tag::ItemKey::TrackTitle),
+        Some("晴天")
+    );
+    assert_eq!(
+        ilst.get_string(lofty::tag::ItemKey::TrackArtist),
+        Some("周杰伦")
+    );
+    assert_eq!(ilst.pictures().len(), 1);
+    let ilst_concrete = lofty::mp4::Ilst::from(ilst.clone());
+    let lyrics_text = ilst_concrete
+        .get(&lofty::mp4::AtomIdent::Fourcc(*b"\xa9lyr"))
+        .and_then(|a| a.data().next())
+        .and_then(|d| match d {
+            lofty::mp4::AtomData::UTF8(s) => Some(s.as_str()),
+            _ => None,
+        });
+    assert!(
+        lyrics_text.is_some_and(|s| s.contains("故事的小黄花")),
+        "m4a ©lyr 应包含歌词：{lyrics_text:?}"
+    );
+    let raw_tags = ffprobe_tags(&out.path);
+    assert_eq!(raw_tags.get("TITLE").map(String::as_str), Some("晴天"));
+
+    // 关闭内嵌歌词/封面时：tags_written 仍为 true，但不内嵌歌词与封面且无“不支持”告警
+    let mut ov_off = JobOverrides::from_config(&client.cfg);
+    ov_off.selection = QualitySelection::One(Quality::K128);
+    ov_off.format = OutputFormat::Source;
+    ov_off.embed_lyrics = false;
+    ov_off.embed_cover = false;
+    ov_off.write_lrc = false;
+    ov_off.output_dir = dir.path().join("off_out");
+    let out_off = download_one(
+        &client,
+        &good_song(),
+        &ov_off,
+        &|_| {},
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("m4a 关闭歌词封面导出应成功");
+    assert!(out_off.tags_written);
+    assert!(!out_off.lyrics_embedded && !out_off.cover_embedded);
+    assert!(out_off.warnings.iter().all(|w| !w.contains("不支持")));
+    assert_no_temp_files(out_off.path.parent().unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn expired_token_precheck_and_auth_failures_fall_back_to_anonymous_direct() {
+    use neiro::platform::Platform;
+
+    let samples = media_samples();
+    let song = song_128_only();
+    let mp3_bytes = MediaSamples::bytes(&samples.mp3_128);
+    let server = common::spawn_mock(move |req: &MockRequest| {
+        match req.path.as_str() {
+            "/v2/get_res_privilege/lite" => {
+                return MockResponse::json(&json!({"status": 0, "error_code": 20017}));
+            }
+            "/v5/url" => {
+                let has_token_query = req.query_param("token").is_some_and(|t| !t.is_empty());
+                let has_token_cookie = req
+                    .header("cookie")
+                    .is_some_and(|c| c.split(';').any(|kv| kv.trim().starts_with("token=") && !kv.trim().ends_with("token=")));
+                let h = req.query_param("hash").unwrap_or("");
+                if has_token_query || has_token_cookie {
+                    return MockResponse::json(&json!({"status": 0, "error_code": 20017}));
+                }
+                let base = req_base_url(req);
+                return MockResponse::json(&json!({
+                    "status": 1, "error_code": 0,
+                    "data": {"status": 1, "hash": h, "extName": "mp3", "url": [format!("{base}/media/ok.mp3")]}
+                }));
+            }
+            "/media/ok.mp3" => {
+                return MockResponse::bytes(200, "audio/mpeg", mp3_bytes.clone());
+            }
+            _ => {}
+        }
+        MockResponse::not_found()
+    })
+    .await;
+
+    let dir = TempDir::new().unwrap();
+    let client = mock_client(&server, dir.path(), OutputFormat::Mp3);
+    client
+        .session
+        .update(Platform::Lite, |s| {
+            s.token = "stale-expired-token".into();
+            s.userid = 888;
+        })
+        .unwrap();
+    let mut ov = JobOverrides::from_config(&client.cfg);
+    ov.selection = QualitySelection::One(Quality::K128);
+    ov.format = OutputFormat::Mp3;
+
+    let out = download_one(&client, &song, &ov, &|_| {}, &CancellationToken::new())
+        .await
+        .expect("预检与直连携带过期 token 返回 20017 时，匿名直连仍应可下载免费完整曲");
+    assert_eq!(out.codec, "mp3");
+    assert!(out.tags_written);
+    assert!(
+        out.warnings.iter().any(|w| w.contains("权益预检")),
+        "{:?}",
+        out.warnings
+    );
+    let v5 = server.requests_to("/v5/url");
+    assert!(v5.iter().all(|r| r.query_param("hash") == Some(H128)));
+    assert!(
+        v5.iter().any(|r| r.query_param("token").is_none()
+            && r.header("cookie").is_none_or(|c| !c.contains("token="))),
+        "至少一次 /v5/url 应以匿名身份（不带 token 参数与 cookie）请求"
+    );
+    assert_no_temp_files(&ov.output_dir);
+
+    // 风控 SSA 边界不变：预检遇到 20028 必须立即终止，绝不继续请求取链
+    let server_ssa = common::spawn_mock(|req: &MockRequest| match req.path.as_str() {
+        "/v2/get_res_privilege/lite" => {
+            MockResponse::json(&json!({"status": 0, "error_code": 20028}))
+        }
+        _ => MockResponse::not_found(),
+    })
+    .await;
+    let dir_ssa = TempDir::new().unwrap();
+    let client_ssa = mock_client(&server_ssa, dir_ssa.path(), OutputFormat::Mp3);
+    let mut ov_ssa = JobOverrides::from_config(&client_ssa.cfg);
+    ov_ssa.selection = QualitySelection::One(Quality::K128);
+    let err = download_one(
+        &client_ssa,
+        &song,
+        &ov_ssa,
+        &|_| {},
+        &CancellationToken::new(),
+    )
+    .await
+    .expect_err("SSA 风控必须终止下载");
+    assert!(matches!(err, Error::SsaRequired(_)), "got {err}");
+    assert!(
+        server_ssa.requests_to("/v5/url").is_empty(),
+        "SSA 后不得继续请求 /v5/url"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cover_phase_budgets_independent_and_author_images_excluded() {
+    let samples = media_samples();
+    let cover_bytes = MediaSamples::bytes(&samples.cover_jpg);
+    let server = common::spawn_mock(move |req: &MockRequest| {
+        let base = req_base_url(req);
+        match req.path.as_str() {
+            "/container/v2/image" => {
+                return MockResponse::json(&json!({
+                    "status": 1,
+                    "data": [{
+                        "hash": H128,
+                        "image": format!("{base}/real_cover.jpg"),
+                        "author_image": [{"url": format!("{base}/singer_avatar_1.jpg")}],
+                        "authorImage": [{"image": format!("{base}/singer_avatar_2.jpg")}],
+                        "singer": {"avatar": format!("{base}/singer_avatar_3.jpg")}
+                    }]
+                }));
+            }
+            "/real_cover.jpg" => {
+                return MockResponse::bytes(200, "image/jpeg", cover_bytes.clone());
+            }
+            _ => {}
+        }
+        MockResponse::not_found()
+    })
+    .await;
+
+    let dir = TempDir::new().unwrap();
+    let client = mock_client(&server, dir.path(), OutputFormat::Mp3);
+
+    // 封面接口返回列表不得混入歌手头像 URL，且请求不应主动索取歌手图类型
+    let urls = client
+        .cover_image_urls(H128, 966846, 32_100_650)
+        .await
+        .expect("封面接口 mock 成功");
+    assert!(
+        urls.iter().any(|u| u.ends_with("/real_cover.jpg")),
+        "{urls:?}"
+    );
+    assert!(
+        urls.iter().all(|u| !u.contains("singer_avatar")),
+        "封面候选不得包含 author/singer/avatar 图片：{urls:?}"
+    );
+    let api_reqs = server.requests_to("/container/v2/image");
+    assert_eq!(api_reqs.len(), 1);
+    assert_eq!(
+        api_reqs[0].query_param("author_image_type").unwrap_or(""),
+        "",
+        "封面查询不应主动索取 3,4,5 类型的歌手头像"
+    );
+
+    // song.cover_url 模板展开出 6 个 URL（3 HTTP + 3 HTTPS）且全部 404：
+    // 第一阶段用尽自身预算后，第二阶段封面接口拿到的可用封面仍必须尝试下载。
+    let mut song = song_128_only();
+    song.cover_url = Some(format!("{}/hint/{{size}}.jpg", server.base_url));
+    let fetched = neiro::metadata::fetch_cover_best(&client, &song)
+        .await
+        .expect("第一阶段 6 个 URL 全失败后，第二阶段独立预算仍应取到封面");
+    assert_eq!(fetched.width, 120);
+    assert!(
+        server
+            .snapshot_requests()
+            .iter()
+            .any(|r| r.path == "/real_cover.jpg"),
+        "第二阶段真实封面 URL 未被请求（跨 phase 共享预算 bug）"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn existing_sidecars_do_not_rename_audio_and_are_not_overwritten() {
+    let samples = media_samples();
+    let dir = TempDir::new().unwrap();
+    let song = song_128_only();
+    let server = spawn_pipeline_mock(
+        &song,
+        MockOpts {
+            rules: HashMap::from([("128".into(), PlaySpec::ok("mp3", "/media/side.mp3"))]),
+            media: HashMap::from([(
+                "/media/side.mp3".into(),
+                audio_response(&MediaSamples::bytes(&samples.mp3_128), "audio/mpeg"),
+            )]),
+            lrc: Some(lrc_text("晴天", "周杰伦")),
+            ..MockOpts::default()
+        },
+    )
+    .await;
+    let client = mock_client(&server, dir.path(), OutputFormat::Mp3);
+    let mut ov = JobOverrides::from_config(&client.cfg);
+    ov.selection = QualitySelection::One(Quality::K128);
+    ov.format = OutputFormat::Mp3;
+    ov.overwrite = false;
+    ov.write_lrc = true;
+    ov.save_cover = true;
+    ov.filename_template = "{title}".into();
+    ov.output_dir = dir.path().to_owned();
+    std::fs::create_dir_all(dir.path()).unwrap();
+
+    let lrc_path = dir.path().join("晴天.lrc");
+    let png_path = dir.path().join("晴天.png");
+    std::fs::write(&lrc_path, b"sentinel-lrc").unwrap();
+    std::fs::write(&png_path, b"sentinel-png").unwrap();
+
+    let out = download_one(&client, &song, &ov, &|_| {}, &CancellationToken::new())
+        .await
+        .expect("仅有同名 sidecar 时非覆盖导出仍应成功");
+    assert_eq!(
+        out.path,
+        dir.path().join("晴天.mp3"),
+        "同名 .lrc/.png 不应导致音频被改名"
+    );
+    assert_eq!(std::fs::read(&lrc_path).unwrap(), b"sentinel-lrc");
+    assert_eq!(std::fs::read(&png_path).unwrap(), b"sentinel-png");
+    assert!(out.lrc_path.is_none());
+    assert!(
+        out.warnings.iter().any(|w| w.contains("未写入 .lrc 附件"))
+            && out.warnings.iter().any(|w| w.contains("未写入 .png 附件")),
+        "已有同名附件未覆盖时应给出告警：{:?}",
+        out.warnings
+    );
+    assert_no_temp_files(dir.path());
+}

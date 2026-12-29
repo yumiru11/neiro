@@ -65,7 +65,7 @@ impl Icons {
     }
 
     pub const fn lock(self) -> &'static str {
-        if self.nerd { "\u{f023}" } else { "🔒" }
+        if self.nerd { "\u{f023}" } else { "#" }
     }
 
     pub const fn user(self) -> &'static str {
@@ -164,6 +164,27 @@ mod tests {
         for tick in 0..40 {
             let sp = off.spinner(tick);
             assert!(!sp.chars().any(is_private_use));
+        }
+    }
+
+    #[test]
+    fn nerd_font_off_icons_are_single_column_width() {
+        use unicode_width::UnicodeWidthStr;
+        let off = Icons::new(NerdFontMode::Off);
+        for s in off.all_static_strings() {
+            assert_eq!(
+                UnicodeWidthStr::width(s),
+                1,
+                "Off 静态图标宽度必须为 1 列：{s:?}"
+            );
+        }
+        for tick in 0..40 {
+            let sp = off.spinner(tick);
+            assert_eq!(
+                UnicodeWidthStr::width(sp),
+                1,
+                "spinner 宽度必须为 1 列：{sp:?}"
+            );
         }
     }
 

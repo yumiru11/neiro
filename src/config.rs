@@ -37,7 +37,7 @@ impl OutputFormat {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ChannelMode {
     /// 保留源文件声道数（不额外下混）
@@ -47,14 +47,26 @@ pub enum ChannelMode {
     Stereo,
 }
 
+impl<'de> serde::Deserialize<'de> for ChannelMode {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = <String as serde::Deserialize>::deserialize(deserializer)?;
+        s.parse().map_err(serde::de::Error::custom)
+    }
+}
+
 impl std::str::FromStr for ChannelMode {
     type Err = String;
 
     fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
         match s.trim().to_ascii_lowercase().as_str() {
             "source" | "src" | "keep" => Ok(Self::Source),
-            "2" | "2ch" | "stereo" => Ok(Self::Stereo),
-            _ => Err(format!("不支持的声道模式 {s}，可选 source 或 2")),
+            "stereo" | "2" | "2ch" => Ok(Self::Stereo),
+            _ => Err(format!(
+                "不支持的声道模式 {s}，可选 source（保留原声道）或 stereo/2（下混立体声）"
+            )),
         }
     }
 }
@@ -309,14 +321,11 @@ impl AppConfig {
         endpoint_pairs: &[String],
         proxy: Option<&str>,
     ) -> Result<()> {
-        if let Ok(v) = std::env::var("NEIRO_PROXY")
-            && !v.trim().is_empty()
-            && proxy.is_none()
-        {
-            self.proxy = Some(v);
-        }
+        // 显式代理参数或 NEIRO_PROXY 统一覆盖配置值；空白串归一化为 Some("") 表示强制直连
         if let Some(p) = proxy {
-            self.proxy = Some(p.to_string());
+            self.proxy = Some(p.trim().to_string());
+        } else if let Ok(v) = std::env::var("NEIRO_PROXY") {
+            self.proxy = Some(v.trim().to_string());
         }
         if let Ok(v) = std::env::var("NEIRO_NERD_FONT") {
             self.nerd_font = v.parse().map_err(Error::Config)?;

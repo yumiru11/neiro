@@ -572,11 +572,10 @@ pub fn build_target_path(
 }
 
 fn target_exists(path: &Path) -> bool {
-    [
-        "mp3", "flac", "ogg", "m4a", "wav", "dsf", "aac", "mka", "lrc", "krc", "jpg", "png",
-    ]
-    .into_iter()
-    .any(|ext| path.with_extension(ext).symlink_metadata().is_ok())
+    // 仅避让音频文件（跨格式共用 stem 以保护 sidecar 归属），歌词/封面附件交由 persist_noclobber 保护
+    ["mp3", "flac", "ogg", "m4a", "wav", "dsf", "aac", "mka"]
+        .into_iter()
+        .any(|ext| path.with_extension(ext).symlink_metadata().is_ok())
         || path.symlink_metadata().is_ok()
 }
 
@@ -708,20 +707,21 @@ pub(crate) async fn finalize_export(
             .filter(|text| !text.trim().is_empty());
         let cover_tag = cover.as_ref().filter(|_| cfg.embed_cover);
         let mut tags_written = false;
-        if matches!(plan.target_ext.as_str(), "mp3" | "flac" | "ogg") {
-            let tagged = (|| {
-                let file = temporary_output(&dir, &plan.target_ext)?;
-                std::fs::copy(staged.path(), file.path())
-                    .map_err(|e| Error::io_path(file.path(), e))?;
-                write_tags(file.path(), &plan.target_ext, &meta, lyric_text, cover_tag)?;
-                Ok::<_, Error>(file)
-            })();
-            match tagged {
-                Ok(file) => {
-                    staged = file;
-                    tags_written = true;
+        if matches!(plan.target_ext.as_str(), "mp3" | "flac" | "ogg" | "m4a") {
+            match write_tags(
+                staged.path(),
+                &plan.target_ext,
+                &meta,
+                lyric_text,
+                cover_tag,
+            ) {
+                Ok(()) => tags_written = true,
+                Err(e) => {
+                    // 写入中途失败可能已改动 staged，回滚为未写标签的原始副本，保证音频帧无损
+                    std::fs::copy(&prepared, staged.path())
+                        .map_err(|copy_err| Error::io_path(staged.path(), copy_err))?;
+                    warnings.push(format!("未写入标签，已保留原音频：{e}"));
                 }
-                Err(e) => warnings.push(format!("未写入标签，已保留原音频：{e}")),
             }
         } else if lyric_text.is_some() || cover_tag.is_some() {
             warnings.push(format!("当前不支持为 .{} 写入内嵌标签", plan.target_ext));
@@ -899,6 +899,23 @@ mod tests {
         .unwrap();
         assert_ne!(p1, p2);
         assert_eq!(std::fs::read(&p1).unwrap(), b"existing");
+    }
+
+    #[test]
+    fn filename_collision_ignores_existing_sidecar_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let song = Song::from_search_value(&serde_json::json!({
+            "FileHash": "ABCDEF123456", "SongName": "晴天", "SingerName": "周杰伦", "Duration": 269
+        }))
+        .unwrap();
+        std::fs::write(dir.path().join("晴天.lrc"), b"old lyric").unwrap();
+        std::fs::write(dir.path().join("晴天.jpg"), b"old cover").unwrap();
+        let p = build_target_path(dir.path(), "{title}", &song, None, "320", "mp3", false).unwrap();
+        assert_eq!(
+            p,
+            dir.path().join("晴天.mp3"),
+            "同名歌词/封面附件不应触发音频改名"
+        );
     }
 
     #[test]

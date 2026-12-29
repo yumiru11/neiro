@@ -306,14 +306,14 @@ pub fn decode_krc_payload(raw: &[u8]) -> Result<String> {
     }
     const MAX_LYRICS: usize = 2 * 1024 * 1024;
     let mut decoder = ZlibDecoder::new(&xored[..]).take((MAX_LYRICS + 1) as u64);
-    let mut out = String::new();
+    let mut buf = Vec::new();
     decoder
-        .read_to_string(&mut out)
+        .read_to_end(&mut buf)
         .map_err(|e| Error::Crypto(format!("KRC zlib 解压失败：{e}")))?;
-    if out.len() > MAX_LYRICS {
+    if buf.len() > MAX_LYRICS {
         return Err(Error::Verification("KRC 解压内容超过 2 MiB".into()));
     }
-    Ok(out)
+    String::from_utf8(buf).map_err(|e| Error::Crypto(format!("KRC 解压内容不是有效 UTF-8：{e}")))
 }
 
 #[cfg(test)]
@@ -419,5 +419,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ct.len() % 32, 0);
+    }
+
+    #[test]
+    fn krc_oversize_cut_mid_char_reports_limit_and_bad_utf8_reports_crypto() {
+        let wrap = |plain: &[u8]| {
+            let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(plain).unwrap();
+            let compressed = enc.finish().unwrap();
+            let mut raw = b"krc1".to_vec();
+            for (i, b) in compressed.iter().enumerate() {
+                raw.push(b ^ KRC_KEY[i % KRC_KEY.len()]);
+            }
+            raw
+        };
+        // "é" 为 2 字节 UTF-8，2 MiB + 1 为奇数字节，截断必落在字符中间
+        let over = decode_krc_payload(&wrap("é".repeat(1_100_000).as_bytes())).unwrap_err();
+        assert!(
+            matches!(over, Error::Verification(_)),
+            "超长 KRC 应报容量超限而非 UTF-8 解码失败：{over}"
+        );
+        let bad_utf8 = decode_krc_payload(&wrap(&[0xff, 0xfe])).unwrap_err();
+        assert!(
+            matches!(bad_utf8, Error::Crypto(_)),
+            "未超长但非法 UTF-8 应报解码错误：{bad_utf8}"
+        );
     }
 }
