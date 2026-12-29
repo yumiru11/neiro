@@ -8,7 +8,7 @@ use crate::error::{Error, Result};
 use crate::export::{build_export_plan, finalize_export, looks_like_audio_magic, probe_audio};
 use crate::lyric::fetch_lyrics_for_song;
 use crate::metadata::{self, CoverData};
-use crate::model::{AccountVipStatus, ResolvedLyrics, Song};
+use crate::model::{ResolvedLyrics, Song};
 use crate::quality::{Quality, QualitySelection, candidate_qualities};
 use futures_util::StreamExt;
 use std::collections::HashSet;
@@ -31,7 +31,6 @@ pub enum DownloadEvent {
         total: Option<u64>,
         speed_bps: u64,
     },
-    Warning(String),
 }
 
 #[derive(Debug, Clone)]
@@ -51,7 +50,7 @@ pub struct JobOverrides {
     pub output_dir: PathBuf,
     pub filename_template: String,
     pub track_no: Option<u32>,
-    pub membership: Option<AccountVipStatus>,
+    pub pinned_hash: Option<String>,
 }
 
 impl JobOverrides {
@@ -72,7 +71,7 @@ impl JobOverrides {
             output_dir: cfg.output_dir.clone(),
             filename_template: cfg.filename_template.clone(),
             track_no: None,
-            membership: None,
+            pinned_hash: None,
         }
     }
 
@@ -109,17 +108,61 @@ pub(crate) async fn plan_candidates(
     song: &Song,
     selection: QualitySelection,
     cfg: &AppConfig,
-    membership: Option<&AccountVipStatus>,
+    pinned_hash: Option<&str>,
 ) -> Result<(Vec<Candidate>, Vec<String>)> {
     let mut warnings = Vec::new();
-    let accesses = match client.privilege(song, membership).await {
+    let accesses = match client.privilege(song, None).await {
         Ok(accesses) => accesses,
-        Err(e @ (Error::SsaRequired(_) | Error::AuthExpired(_))) => return Err(e),
+        Err(e @ Error::SsaRequired(_)) => return Err(e),
         Err(e) => {
             warnings.push(format!("权益预检暂不可用：{e}"));
             Vec::new()
         }
     };
+    if let Some(pinned) = pinned_hash.map(str::trim).filter(|s| !s.is_empty()) {
+        // 锁定精确资源 hash：取链 quality 必须与该 hash 对应档位一致，不能拿其它音质的 quality 参数请求它
+        let detected = accesses
+            .iter()
+            .find(|a| {
+                a.hash.eq_ignore_ascii_case(pinned)
+                    || a.alt_hash
+                        .as_deref()
+                        .is_some_and(|h| h.eq_ignore_ascii_case(pinned))
+            })
+            .map(|a| a.quality);
+        let quality = match detected {
+            Some(dq) => {
+                if let QualitySelection::One(q) = selection
+                    && q != dq
+                {
+                    warnings.push(format!(
+                        "--hash 锁定资源的预检音质为 {}，与指定的 {} 不一致，已按该资源实际音质档位取链",
+                        dq.label(),
+                        q.label()
+                    ));
+                }
+                dq
+            }
+            None => match selection {
+                QualitySelection::One(q) => q,
+                QualitySelection::Best => {
+                    warnings.push(
+                        "未能确认 --hash 资源的预检音质档位，取链使用 quality=128（将按返回 hash 与实测编码校验）"
+                            .into(),
+                    );
+                    Quality::K128
+                }
+            },
+        };
+        return Ok((
+            vec![Candidate {
+                quality,
+                hash: pinned.to_string(),
+                alternate_encoding: false,
+            }],
+            warnings,
+        ));
+    }
     let qualities = candidate_qualities(selection, cfg);
     let mut enriched = song.clone();
     if qualities.iter().any(|q| {
@@ -130,7 +173,7 @@ pub(crate) async fn plan_candidates(
     }) {
         match client.enrich_kmr(std::slice::from_mut(&mut enriched)).await {
             Ok(_) => {}
-            Err(e @ (Error::SsaRequired(_) | Error::AuthExpired(_))) => return Err(e),
+            Err(e @ Error::SsaRequired(_)) => return Err(e),
             Err(e) => warnings.push(format!("无法补全资源信息：{e}")),
         }
     }
@@ -198,7 +241,7 @@ pub async fn download_one(
     let (candidates, warnings) = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err(Error::Cancelled),
-        res = plan_candidates(client, song, selection, &cfg, ov.membership.as_ref()) => res?,
+        res = plan_candidates(client, song, selection, &cfg, ov.pinned_hash.as_deref()) => res?,
     };
     tokio::fs::create_dir_all(&cfg.output_dir)
         .await
@@ -237,19 +280,21 @@ pub async fn download_one(
             .await;
             match attempt {
                 Ok((tmp, source, plan)) => return Ok((tmp, source, plan, candidate)),
-                Err(
-                    e @ (Error::Cancelled
-                    | Error::SsaRequired(_)
-                    | Error::AuthExpired(_)
-                    | Error::AuthRequired(_)
-                    | Error::Io { .. }),
-                ) => return Err(e),
+                Err(e @ (Error::Cancelled | Error::SsaRequired(_) | Error::Io { .. })) => {
+                    return Err(e);
+                }
                 Err(e) => failures.push((q, e)),
             }
         }
 
         if failures.len() == 1 {
             return Err(failures.pop().expect("one failure").1);
+        }
+        if failures
+            .iter()
+            .all(|(_, e)| matches!(e, Error::AuthExpired(_)))
+        {
+            return Err(failures.into_iter().next().expect("non-empty").1);
         }
         let details = failures
             .iter()

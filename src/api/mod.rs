@@ -81,6 +81,8 @@ pub struct ApiRequest {
     pub router: Option<String>,
     pub extra_headers: Vec<(String, String)>,
     pub check_business: bool,
+    /// 强制不附带账号 token/userid（参数与 Cookie 均省略），用于登录 token 失效后的匿名直连兜底。
+    pub omit_auth: bool,
 }
 
 impl ApiRequest {
@@ -97,6 +99,7 @@ impl ApiRequest {
             router: None,
             extra_headers: Vec::new(),
             check_business: true,
+            omit_auth: false,
         }
     }
 
@@ -157,6 +160,11 @@ impl ApiRequest {
 
     pub fn check_business(mut self, yes: bool) -> Self {
         self.check_business = yes;
+        self
+    }
+
+    pub fn omit_auth(mut self, yes: bool) -> Self {
+        self.omit_auth = yes;
         self
     }
 }
@@ -289,13 +297,17 @@ impl KugouClient {
             .connect_timeout(Duration::from_secs(cfg.connect_timeout_secs))
             .user_agent(USER_AGENT)
             .gzip(false);
-        if cfg.proxy.as_deref() == Some("") {
-            api_builder = api_builder.no_proxy();
-            media_builder = media_builder.no_proxy();
-        } else if let Some(proxy) = cfg.proxy.as_deref() {
-            let p = reqwest::Proxy::all(proxy).map_err(|_| Error::Config("代理地址无效".into()))?;
-            api_builder = api_builder.proxy(p.clone());
-            media_builder = media_builder.proxy(p);
+        if let Some(proxy) = cfg.proxy.as_deref() {
+            let trimmed = proxy.trim();
+            if trimmed.is_empty() {
+                api_builder = api_builder.no_proxy();
+                media_builder = media_builder.no_proxy();
+            } else {
+                let p = reqwest::Proxy::all(trimmed)
+                    .map_err(|_| Error::Config("代理地址无效".into()))?;
+                api_builder = api_builder.proxy(p.clone());
+                media_builder = media_builder.proxy(p);
+            }
         }
         let api_http = api_builder
             .build()
@@ -364,7 +376,9 @@ impl KugouClient {
             params.insert(k.clone(), v.clone());
         }
 
-        if matches!(req.service, Service::Lyrics | Service::Cover) {
+        let account_service =
+            !(req.omit_auth || matches!(req.service, Service::Lyrics | Service::Cover));
+        if !account_service {
             params.remove("token");
             params.remove("userid");
         }
@@ -395,7 +409,6 @@ impl KugouClient {
         let endpoint_label = format!("{} {}", req.method, safe_endpoint(&full_url));
 
         let mut builder = self.api_http.request(req.method.clone(), &full_url);
-        let account_service = !matches!(req.service, Service::Lyrics | Service::Cover);
         let mut headers = HeaderMap::new();
         headers.insert(HEADER_UA, HeaderValue::from_static(USER_AGENT));
         let dfid = sess.dfid_or_dash().to_string();
@@ -510,10 +523,10 @@ impl KugouClient {
             bytes,
         };
         if req.check_business {
-            let val = raw.json().map_err(|e| Error::Api {
+            let val = raw.json().map_err(|_| Error::Api {
                 endpoint: endpoint_label.clone(),
                 status: raw.status,
-                message: e.to_string(),
+                message: "响应非有效 JSON".into(),
             })?;
             check_business_json(&endpoint_label, raw.status, &val)?;
         }
@@ -525,7 +538,11 @@ impl KugouClient {
         let endpoint = format!("{} {}", req.method, req.path);
         req.check_business = false;
         let raw = self.send(req).await?;
-        let val = raw.json()?;
+        let val = raw.json().map_err(|_| Error::Api {
+            endpoint: endpoint.clone(),
+            status: raw.status,
+            message: "响应非有效 JSON".into(),
+        })?;
         if check {
             check_business_json(&endpoint, raw.status, &val)?;
         }
@@ -689,15 +706,21 @@ impl KugouClient {
                     });
                 }
                 self.session.update(self.platform, |s| {
+                    if s.userid != userid {
+                        s.nickname = None;
+                    }
                     s.token = token.clone();
                     s.userid = userid;
-                    if let Some(t1) = data.get("t1") {
-                        let t1s = loose_str(Some(t1));
-                        s.t1 = t1s;
-                    } else {
-                        s.t1.clear();
+                    // 仅在响应体明确给出非空字符串 t1 时覆盖，避免擦掉 Set-Cookie 合并的 t1；
+                    // null、缺省以及标准版占位数字 0 均保留原值。
+                    if let Some(t1) = data
+                        .get("t1")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                    {
+                        s.t1 = t1.to_string();
                     }
-                    s.nickname = None;
                 })?;
                 QrStatus::Success { userid }
             }
@@ -788,11 +811,8 @@ impl KugouClient {
                 ..AccountVipStatus::default()
             });
         }
-        // 与 youth_union_vip.js 一致：GET，query 参数
-        let req = ApiRequest::get(Service::Vip, "/v1/get_union_vip")
-            .param("busi_type", "concept")
-            .param("opt_product_types", "dvip,qvip")
-            .param("product_type", "svip");
+        // 与 user_vip_detail.js 一致：纯查询会员详情，不携带 youth_union_vip.js 的领 VIP 参数
+        let req = ApiRequest::get(Service::Vip, "/v1/get_union_vip").param("busi_type", "concept");
         let val = self.send_json(req).await?;
         Ok(parse_account_vip(
             val.get("data").unwrap_or(&Value::Null),
@@ -919,12 +939,15 @@ impl KugouClient {
         let data = val.get("data").and_then(Value::as_array);
         Ok(songs
             .iter()
-            .map(|s| {
+            .enumerate()
+            .map(|(index, s)| {
                 let mut single = val.clone();
                 if let Some(arr) = data {
+                    // 与上游 privilege_lite.js 一致：优先按 hash 匹配，未命中时回退到对应下标
                     let matched = arr
                         .iter()
                         .find(|item| loose_str(item.get("hash")).eq_ignore_ascii_case(&s.hash))
+                        .or_else(|| arr.get(index))
                         .cloned();
                     if let Some(obj) = single.as_object_mut() {
                         obj.insert(
@@ -964,7 +987,7 @@ impl KugouClient {
             .param("album_image_type", "-3")
             .param("appid", self.platform.appid())
             .param("clientver", self.platform.clientver())
-            .param("author_image_type", "3,4,5")
+            .param("author_image_type", "")
             .param("count", 5)
             .param("data", data)
             .param("isCdn", 1)
@@ -1005,15 +1028,17 @@ impl KugouClient {
         q: crate::quality::Quality,
         album_id: u64,
         album_audio_id: u64,
+        anonymous: bool,
     ) -> Result<PlaybackResponse> {
         let sess = self.session.snapshot(self.platform)?;
         let h = hash.trim().to_ascii_lowercase();
+        let userid = if anonymous { 0 } else { sess.userid };
         let key = sign_track_key(
             &h,
             self.platform.key_salt(),
             self.platform.appid(),
             &sess.mid,
-            sess.userid,
+            userid,
         );
         let params = json!({
             "album_id": album_id,
@@ -1038,7 +1063,8 @@ impl KugouClient {
         let req = ApiRequest::get(Service::Gateway, "/v5/url")
             .params_object(&params)
             .router("trackercdn.kugou.com")
-            .check_business(false);
+            .check_business(false)
+            .omit_auth(anonymous);
         let raw = self.send(req).await?;
         let val: Value = serde_json::from_slice(&raw.bytes).map_err(|_| Error::Api {
             endpoint: "/v5/url".into(),
@@ -1184,72 +1210,37 @@ impl KugouClient {
             )));
         }
         let logged_in = self.session.snapshot(self.platform)?.is_logged_in();
-        let try_auth_first = self.cfg.prefer_auth_chain && logged_in;
+        let routes: Vec<PlaybackRoute> = if logged_in && self.cfg.prefer_auth_chain {
+            vec![PlaybackRoute::Auth, PlaybackRoute::Direct]
+        } else if logged_in {
+            vec![PlaybackRoute::Direct, PlaybackRoute::Auth]
+        } else {
+            vec![PlaybackRoute::Direct]
+        };
 
         let mut errors = Vec::new();
-        let routes: Vec<&str> = if try_auth_first {
-            vec!["auth", "direct"]
-        } else {
-            vec!["direct", "auth"]
-        };
+        let mut saw_auth_error = false;
         for route in routes {
-            if route == "auth" && !logged_in {
-                continue;
+            match self.try_playback_route(route, song, q, resource_hash).await {
+                Ok(stream) => return Ok(stream),
+                Err(e @ Error::SsaRequired(_)) => return Err(e),
+                Err(e) => {
+                    if matches!(e, Error::AuthExpired(_) | Error::AuthRequired(_)) {
+                        saw_auth_error = true;
+                    }
+                    errors.push(e);
+                }
             }
-            let attempt: Result<PlaybackResponse> = match route {
-                "direct" => {
-                    self.playback_direct_raw(
-                        resource_hash,
-                        q,
-                        song.album_id,
-                        if song.album_audio_id != 0 {
-                            song.album_audio_id
-                        } else {
-                            0
-                        },
-                    )
-                    .await
-                }
-                _ => {
-                    self.playback_auth_raw(
-                        resource_hash,
-                        q,
-                        song.album_id,
-                        if song.album_audio_id != 0 {
-                            song.album_audio_id
-                        } else {
-                            0
-                        },
-                    )
-                    .await
-                }
-            };
-            match attempt {
-                Ok(resp) => {
-                    let resp_ext = resp.extname.to_ascii_lowercase();
-                    if q.expects_lossless_hint()
-                        && matches!(resp_ext.trim_start_matches('.'), "mp3" | "aac")
-                    {
-                        errors.push(Error::QualityDowngrade(format!(
-                            "{} 档位返回有损编码声明",
-                            q.label()
-                        )));
-                        continue;
-                    }
-                    match self.validate_playback(resp, resource_hash) {
-                        Ok(urls) => {
-                            return Ok(ResolvedStream {
-                                urls,
-                                ext_hint: resp_ext,
-                                route,
-                            });
-                        }
-                        Err(e) => errors.push(e),
-                    }
-                }
-                Err(
-                    e @ (Error::SsaRequired(_) | Error::AuthExpired(_) | Error::AuthRequired(_)),
-                ) => return Err(e),
+        }
+        // 登录 token 被上游判定失效（20017 等）时，携带 token 的请求可能持续被拒；
+        // 回退一次不携带 token 的匿名直连，免费曲目仍可按匿名权限获取。SSA 风控不在此列。
+        if logged_in && saw_auth_error {
+            match self
+                .try_playback_route(PlaybackRoute::AnonymousDirect, song, q, resource_hash)
+                .await
+            {
+                Ok(stream) => return Ok(stream),
+                Err(e @ Error::SsaRequired(_)) => return Err(e),
                 Err(e) => errors.push(e),
             }
         }
@@ -1265,6 +1256,48 @@ impl KugouClient {
                 .collect::<Vec<_>>()
                 .join("；"),
         )))
+    }
+
+    async fn try_playback_route(
+        &self,
+        route: PlaybackRoute,
+        song: &Song,
+        q: crate::quality::Quality,
+        resource_hash: &str,
+    ) -> Result<ResolvedStream> {
+        let resp = match route {
+            PlaybackRoute::Direct => {
+                self.playback_direct_raw(
+                    resource_hash,
+                    q,
+                    song.album_id,
+                    song.album_audio_id,
+                    false,
+                )
+                .await?
+            }
+            PlaybackRoute::Auth => {
+                self.playback_auth_raw(resource_hash, q, song.album_id, song.album_audio_id)
+                    .await?
+            }
+            PlaybackRoute::AnonymousDirect => {
+                self.playback_direct_raw(resource_hash, q, song.album_id, song.album_audio_id, true)
+                    .await?
+            }
+        };
+        let resp_ext = resp.extname.to_ascii_lowercase();
+        if q.expects_lossless_hint() && matches!(resp_ext.trim_start_matches('.'), "mp3" | "aac") {
+            return Err(Error::QualityDowngrade(format!(
+                "{} 档位返回有损编码声明",
+                q.label()
+            )));
+        }
+        let urls = self.validate_playback(resp, resource_hash)?;
+        Ok(ResolvedStream {
+            urls,
+            ext_hint: resp_ext,
+            route: route.label(),
+        })
     }
 
     fn validate_playback(
@@ -1553,10 +1586,39 @@ pub fn parse_playback_value(val: &Value) -> PlaybackResponse {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PlaybackRoute {
+    Direct,
+    Auth,
+    AnonymousDirect,
+}
+
+impl PlaybackRoute {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Auth => "auth",
+            Self::AnonymousDirect => "direct_anonymous",
+        }
+    }
+}
+
+fn is_author_image_key(key: &str) -> bool {
+    let norm: String = key
+        .chars()
+        .filter(|c| *c != '_' && *c != '-' && !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect();
+    norm.contains("author") || norm.contains("singer") || norm.contains("avatar")
+}
+
 fn collect_image_urls(v: &Value, out: &mut Vec<String>) {
     match v {
         Value::Object(map) => {
             for (k, val) in map {
+                if is_author_image_key(k) {
+                    continue;
+                }
                 if let Value::String(s) = val {
                     let ls = s.to_ascii_lowercase();
                     if s.starts_with("http")

@@ -5,21 +5,24 @@
 ## 开发环境
 
 - Rust `>= 1.89`（edition `2024`，推荐 stable 最新版）
-- 运行与测试依赖：`ffmpeg` 与 `ffprobe`（测试样本由 `ffmpeg` 现场合成，导出编码由 `ffprobe` 复核；PT­Y 测试还会调用系统 `stty` 验证 termios 恢复）
+- 运行与测试依赖：`ffmpeg` 与 `ffprobe`（测试样本由 `ffmpeg` 现场合成，导出编码由 `ffprobe` 复核；PTY 测试还会调用系统 `stty` 验证 termios 恢复）
 - 构建：
 
   ```bash
-  cargo build
-  cargo build --release
+  cargo build --locked
+  cargo build --release --locked
   ```
 
-## 提交门禁（CI 会逐条检查）
+## 提交门禁（与 `.github/workflows/ci.yml` 一致）
 
 ```bash
 cargo fmt --all
 cargo fmt --all -- --check
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test --all-targets
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked --all-targets
+cargo build --release --locked
+# 已安装 Rust 1.89.0 toolchain 时，还需通过最低版本检查（CI 的 msrv job）：
+cargo +1.89.0 check --locked --all-targets
 ```
 
 测试全部为**离线自动化测试**（内置 HTTP mock server 监听 `127.0.0.1:0`），无需真实酷狗账号、无需联网。请勿在单元测试或集成测试中硬编码真实 token 或请求真实账号接口。
@@ -34,10 +37,12 @@ cargo test --all-targets
 | `tests/tui_render.rs` | `ratatui::backend::TestBackend` 快照（宽/中/窄/极小尺寸、各弹窗）、Nerd Font Off 无私用区扫描、Esc 优先级、鼠标命中、防抖与过期事件丢弃 |
 | `tests/tui_pty.rs` | `portable-pty` + `vt100` 真实伪终端驱动编译后的二进制：中文括号粘贴搜索、预览、入队下载落盘校验、`SIGWINCH` 缩放、`q`/`SIGTERM` 退出后 alternate screen/括号粘贴/光标恢复与 `stty` `icanon`/`echo` 恢复 |
 
-更新 `insta` 快照时请显式执行并**人工审阅** `.snap` 差异：
+更新 `insta` 快照时请只针对受影响测试执行并**人工审阅 `git diff tests/snapshots`**，不要全量盲目接受：
 
 ```bash
-INSTA_UPDATE=always cargo test --test tui_render
+INSTA_UPDATE=always cargo test --locked --test tui_render <测试函数名>
+cargo test --locked --test tui_render
+cargo test --locked --test tui_pty
 ```
 
 ## 不可妥协的合规与工程约束

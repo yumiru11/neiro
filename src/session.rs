@@ -47,7 +47,7 @@ fn random_mac() -> String {
         .join(":")
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PlatformSession {
     pub guid: String,
     pub mid: String,
@@ -169,6 +169,12 @@ impl SessionStore {
         Ok(store)
     }
 
+    /// 构造不预先校验文件内容的句柄（供 `logout` 等需要清理损坏会话的路径使用）。
+    /// 各读写方法仍会自行校验文件格式。
+    pub fn from_path(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -264,16 +270,66 @@ impl SessionStore {
     {
         let _lock = self.write_lock()?;
         let mut file = self.read_disk()?;
-        let entry = file
-            .platforms
-            .entry(platform.as_str().to_owned())
-            .or_default();
-        mutate(entry);
+        if let Some(entry) = file.platforms.get_mut(platform.as_str()) {
+            let before = entry.clone();
+            mutate(entry);
+            if *entry == before {
+                return Ok(before);
+            }
+            entry.updated_at = now_secs();
+            let out = entry.clone();
+            file.last_platform = Some(platform);
+            self.write_disk(&file)?;
+            return Ok(out);
+        }
+        let mut entry = PlatformSession::default();
+        mutate(&mut entry);
         entry.updated_at = now_secs();
+        file.platforms
+            .insert(platform.as_str().to_owned(), entry.clone());
         file.last_platform = Some(platform);
-        let out = entry.clone();
         self.write_disk(&file)?;
-        Ok(out)
+        Ok(entry)
+    }
+
+    /// 若会话文件内容损坏或版本不受支持，在持有写锁的情况下将其重命名为 `.bak` 备份
+    /// 并重建空会话文件，返回备份路径；文件健康或不存在时不做任何改动并返回 `Ok(None)`。
+    pub fn quarantine_corrupt(&self) -> Result<Option<PathBuf>> {
+        let _lock = self.write_lock()?;
+        match self.read_disk() {
+            Ok(_) => Ok(None),
+            Err(e @ Error::Io { .. }) => Err(e),
+            Err(Error::Config(_)) => {
+                if self.path.symlink_metadata().is_err() {
+                    return Err(Error::Config(format!(
+                        "会话文件 {} 不可读，已保留现场",
+                        self.path.display()
+                    )));
+                }
+                let stamp = now_secs();
+                let base = self.path.file_name().unwrap_or_default().to_string_lossy();
+                let mut backup = self.parent().join(format!("{base}.{stamp}.bak"));
+                for n in 1..100 {
+                    if backup.symlink_metadata().is_err() {
+                        break;
+                    }
+                    backup = self.parent().join(format!("{base}.{stamp}-{n}.bak"));
+                }
+                fs::rename(&self.path, &backup).map_err(|e| Error::io_path(&self.path, e))?;
+                if let Err(e) = self.write_disk(&SessionFile::default()) {
+                    return match fs::rename(&backup, &self.path) {
+                        Ok(()) => Err(e),
+                        Err(rb) => Err(Error::Config(format!(
+                            "重建会话失败（{e}），恢复原文件回 {} 也失败（{rb}）；原始内容保存在 {}",
+                            self.path.display(),
+                            backup.display()
+                        ))),
+                    };
+                }
+                Ok(Some(backup))
+            }
+            Err(e) => Err(e),
+        }
     }
 
     pub fn clear_platform(&self, platform: Platform) -> Result<bool> {
@@ -394,6 +450,22 @@ mod tests {
         assert!(!dbg.contains("super-secret-value"));
         assert!(!dbg.contains("secret-t1"));
         assert!(dbg.contains("<redacted>"));
+    }
+
+    #[test]
+    fn noop_update_does_not_rewrite_disk_or_change_last_platform() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let store = SessionStore::open(&path).unwrap();
+        store.snapshot(Platform::Lite).unwrap();
+        let before = fs::read(&path).unwrap();
+
+        store.update(Platform::Lite, |_| {}).unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            before,
+            "未修改会话内容的 update 不应重写文件或改动 last_platform"
+        );
     }
 
     #[test]

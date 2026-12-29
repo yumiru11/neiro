@@ -187,8 +187,8 @@ fn render_header(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
         ),
     ]);
     let nf_label = match app.nerd_font {
-        NerdFontMode::On => "NF",
-        NerdFontMode::Off => "ASCII",
+        NerdFontMode::On => "开",
+        NerdFontMode::Off => "关",
     };
     let state_part = if app.login_busy { "扫码中 · " } else { "" };
     let right = format!(
@@ -223,28 +223,6 @@ fn render_header(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
         Paragraph::new(line),
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
-
-    if inner.height > 1 {
-        let sub = format!(
-            "{}  {}   │   导出格式: {}  音质: {}  输出目录: {}",
-            icons.search(),
-            if app.current_query.is_empty() {
-                "尚未搜索".to_string()
-            } else {
-                format!("当前搜索「{}」 第 {} 页", app.current_query, app.page)
-            },
-            app.settings.format_short(),
-            app.settings.quality_short(),
-            truncate_width(
-                &app.settings.output_dir.display().to_string(),
-                inner_w.saturating_sub(52)
-            ),
-        );
-        f.render_widget(
-            Paragraph::new(truncate_width(&sub, inner_w)).style(Style::default().fg(muted())),
-            Rect::new(inner.x, inner.y + 1, inner.width, 1),
-        );
-    }
 }
 
 fn platform_badge(app: &App) -> String {
@@ -596,7 +574,7 @@ fn welcome_lines(icons: Icons, width: u16) -> Vec<Line<'static>> {
         v.push(Line::from(vec![
             Span::raw(pad.to_string()),
             Span::styled(
-                format!("{k:<8}"),
+                pad_width(k, 8),
                 Style::default()
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD),
@@ -1098,7 +1076,7 @@ fn quality_rows_fallback(
             });
         let note = match acc {
             Some(a) if a.exists => {
-                if a.need_vip_hint || a.account_can_hint == Some(false) {
+                if a.need_vip_hint {
                     "预检需会员权益（以实测为准）".to_string()
                 } else {
                     "未见会员标记".to_string()
@@ -1262,27 +1240,39 @@ fn render_cover_tab(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
     let key = song_key(song);
     match app.cover_cache.get(&key) {
         Some(CoverPreview::Ready(p)) => {
-            let cell_rows = (p.rows as usize).div_ceil(2);
-            let cell_cols = p.cols as usize;
-            if cell_cols == 0
-                || cell_rows == 0
-                || cell_cols > area.width as usize
-                || cell_rows > area.height as usize
-            {
-                f.render_widget(
-                    Paragraph::new("封面预览超出当前面板尺寸，请放大窗口查看")
-                        .style(Style::default().fg(muted())),
-                    area,
-                );
+            if area.width == 0 || area.height == 0 || p.cols == 0 || p.rows == 0 {
                 return;
             }
-            let x0 = area.x + (area.width - p.cols) / 2;
-            let y0 = area.y + (area.height.saturating_sub(cell_rows as u16 + 2)) / 2;
+            // 缓存像素按面板可用空间等比降采样为半块单元格，保证常规终端尺寸也能显示
+            let cap_h = u16::from(area.height >= 4);
+            let avail_rows = (area.height - cap_h) as usize;
+            let max_px_rows = (avail_rows * 2).max(1);
+            let mut w = (area.width as usize).min(p.cols as usize).max(1);
+            let mut h = (w * p.rows as usize / p.cols as usize).max(1);
+            if h > max_px_rows {
+                h = max_px_rows;
+                w = (h * p.cols as usize / p.rows as usize)
+                    .max(1)
+                    .min(area.width as usize);
+            }
+            let cell_rows = h.div_ceil(2);
+            let cell_cols = w;
+            let x0 = area.x + (area.width as usize - cell_cols) as u16 / 2;
+            let y0 = area.y + (avail_rows.saturating_sub(cell_rows) / 2) as u16;
             for row in 0..cell_rows {
                 let mut spans = Vec::with_capacity(cell_cols);
-                for x in 0..p.cols {
-                    let top = p.pixel(x, (2 * row) as u16).unwrap_or([0, 0, 0]);
-                    let bot = p.pixel(x, (2 * row + 1) as u16);
+                for x in 0..cell_cols {
+                    let sx = (x * p.cols as usize / cell_cols) as u16;
+                    let top_py = 2 * row;
+                    let bot_py = 2 * row + 1;
+                    let top_y = (top_py * p.rows as usize / h) as u16;
+                    let top = p.pixel(sx, top_y).unwrap_or([0, 0, 0]);
+                    let bot = if bot_py < h {
+                        let by = (bot_py * p.rows as usize / h) as u16;
+                        p.pixel(sx, by)
+                    } else {
+                        None
+                    };
                     let (fg, bg) = match bot {
                         Some(b) => (
                             Color::Rgb(top[0], top[1], top[2]),
@@ -1294,18 +1284,20 @@ fn render_cover_tab(f: &mut Frame<'_>, area: Rect, app: &App, icons: Icons) {
                 }
                 f.render_widget(
                     Paragraph::new(Line::from(spans)),
-                    Rect::new(x0, y0 + row as u16, p.cols, 1),
+                    Rect::new(x0, y0 + row as u16, cell_cols as u16, 1),
                 );
             }
-            let cap_y = y0 + cell_rows as u16 + 1;
-            if cap_y < area.y + area.height {
-                let cap = format!("封面原图 {}×{}", p.orig_width, p.orig_height);
-                f.render_widget(
-                    Paragraph::new(truncate_width(&cap, area.width as usize))
-                        .alignment(Alignment::Center)
-                        .style(Style::default().fg(muted())),
-                    Rect::new(area.x, cap_y, area.width, 1),
-                );
+            if cap_h == 1 {
+                let cap_y = y0 + cell_rows as u16;
+                if cap_y < area.y + area.height {
+                    let cap = format!("封面原图 {}×{}", p.orig_width, p.orig_height);
+                    f.render_widget(
+                        Paragraph::new(truncate_width(&cap, area.width as usize))
+                            .alignment(Alignment::Center)
+                            .style(Style::default().fg(muted())),
+                        Rect::new(area.x, cap_y, area.width, 1),
+                    );
+                }
             }
         }
         Some(CoverPreview::Error(e)) => {
@@ -1774,8 +1766,12 @@ fn export_field_value(
         6 => on_off(draft.save_cover),
         7 => on_off(draft.overwrite),
         8 => format!("{}（默认关：指定音质不自动降档）", on_off(draft.fallback)),
-        9 => draft.bitrate.clone(),
-        10 => draft.output_dir.display().to_string(),
+        9 => format!(
+            "{}（开启时要求已知曲目时长且不自动降档）",
+            on_off(draft.strict)
+        ),
+        10 => draft.bitrate.clone(),
+        Modal::DIR_FIELD => draft.output_dir.display().to_string(),
         _ => String::new(),
     }
 }
@@ -1786,6 +1782,7 @@ fn render_export_modal(f: &mut Frame<'_>, area: Rect, modal: &Modal, icons: Icon
         cursor,
         edit_dir,
         dir_buf,
+        dir_cursor,
         targets,
     } = modal
     else {
@@ -1793,6 +1790,7 @@ fn render_export_modal(f: &mut Frame<'_>, area: Rect, modal: &Modal, icons: Icon
     };
     let cursor = *cursor;
     let edit_dir = *edit_dir;
+    let dir_cursor = *dir_cursor;
     let target_count = targets.len();
     let rect = centered_rect(area, 90, 29);
     f.render_widget(Clear, rect);
@@ -1860,8 +1858,9 @@ fn render_export_modal(f: &mut Frame<'_>, area: Rect, modal: &Modal, icons: Icon
         }
         let selected = i == cursor;
         let label = Modal::EXPORT_FIELDS[i];
-        let val = if i == 10 && edit_dir {
-            format!("{dir_buf}█")
+        let max_val_w = (inner.width as usize).saturating_sub(34).max(1);
+        let val = if Modal::is_export_field_editable_dir(i) && edit_dir {
+            visible_input_slice(dir_buf, dir_cursor, max_val_w).0
         } else {
             export_field_value(draft, i, icons)
         };
@@ -1871,7 +1870,7 @@ fn render_export_modal(f: &mut Frame<'_>, area: Rect, modal: &Modal, icons: Icon
         } else {
             Style::default().fg(Color::Reset)
         };
-        let hint_str = if i == 10 {
+        let hint_str = if Modal::is_export_field_editable_dir(i) {
             "Enter 或 i 编辑"
         } else {
             "←/→ Space"
@@ -1880,10 +1879,7 @@ fn render_export_modal(f: &mut Frame<'_>, area: Rect, modal: &Modal, icons: Icon
             Span::styled(if selected { "> " } else { "  " }, row_style),
             Span::styled(pad_width(label, 15), row_style),
             Span::styled(" ", Style::default()),
-            Span::styled(
-                truncate_width(&val, (inner.width as usize).saturating_sub(34)),
-                row_style,
-            ),
+            Span::styled(truncate_width(&val, max_val_w), row_style),
         ];
         let mut full = truncate_line(Line::from(spans), inner.width as usize);
         // 在右侧补齐按键提示（若空间足够）
@@ -1897,8 +1893,9 @@ fn render_export_modal(f: &mut Frame<'_>, area: Rect, modal: &Modal, icons: Icon
         }
         f.render_widget(Paragraph::new(full), Rect::new(inner.x, y, inner.width, 1));
 
-        if selected && i == 10 && edit_dir {
-            let cx = inner.x + 1 + 15 + 1 + UnicodeWidthStr::width(dir_buf.as_str()) as u16;
+        if selected && Modal::is_export_field_editable_dir(i) && edit_dir {
+            let (_, cursor_col) = visible_input_slice(dir_buf, dir_cursor, max_val_w);
+            let cx = inner.x + 2 + 15 + 1 + cursor_col as u16;
             let max_cx = inner.x + inner.width.saturating_sub(1);
             f.set_cursor_position((cx.min(max_cx), y));
         }

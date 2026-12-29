@@ -213,15 +213,15 @@ pub fn parse_account_vip(payload_data: &Value, logged_in: bool) -> AccountVipSta
     let active_product = |kind: &str| {
         products.iter().any(|p| {
             let ptype = loose_str(p.get("product_type").or_else(|| p.get("product")));
-            let active = loose_i64(p.get("is_vip")) == 1
-                || p.get("is_vip").and_then(Value::as_bool) == Some(true);
-            ptype == kind && active
+            ptype.eq_ignore_ascii_case(kind) && loose_i64(p.get("is_vip")) == 1
         })
     };
+    // user_type 是身份码（0 非会员、13 普通/豪华、21 豪华/超级、149 双卡超级），不是位掩码；
+    // vip_type=6 为超级 VIP；busi_vip 中 svip=概念版主会员、tvip=副会员/畅听权益。
     AccountVipStatus {
         logged_in,
-        super_vip: user_type >= 0 && (user_type & 16) != 0,
-        deluxe_vip: vip_type == 6,
+        super_vip: vip_type == 6 || user_type == 149,
+        deluxe_vip: matches!(user_type, 13 | 21),
         concept_vip: active_product("svip"),
         music_vip: active_product("tvip"),
     }
@@ -533,9 +533,39 @@ mod tests {
     }
 
     #[test]
-    fn vip_status_parses_bitflags_and_products() {
-        let v = json!({"user_type": 16, "vip_type": 6, "busi_vip": [{"product_type":"svip","is_vip":1}]});
+    fn vip_status_parses_identity_codes_and_products() {
+        // vip_type=6 为超级 VIP（上游 docs），busi_vip.product_type=svip 为概念版主会员
+        let v = json!({"user_type": 0, "vip_type": 6, "busi_vip": [{"product_type":"svip","is_vip":1}]});
         let st = parse_account_vip(&v, true);
-        assert!(st.super_vip && st.deluxe_vip && st.concept_vip && st.concept_access());
+        assert!(st.super_vip && st.concept_vip && st.concept_access());
+        assert!(!st.deluxe_vip, "vip_type=6 是超级 VIP，不应标为豪华 VIP");
+
+        // user_type 是身份码而非位掩码：13/21 属会员身份但不等于超级 VIP；非标准码 16 不得按位误判
+        let normal = parse_account_vip(
+            &json!({"user_type": 13, "vip_type": 0, "busi_vip": []}),
+            true,
+        );
+        assert!(normal.concept_access() && !normal.super_vip);
+        let edge = parse_account_vip(
+            &json!({"user_type": 16, "vip_type": 0, "busi_vip": []}),
+            true,
+        );
+        assert!(
+            !edge.super_vip && !edge.concept_access(),
+            "user_type=16 不是超会位掩码"
+        );
+        let dual = parse_account_vip(&json!({"user_type": 149}), true);
+        assert!(
+            dual.super_vip && dual.concept_access(),
+            "user_type=149 为双卡超级"
+        );
+
+        // tvip 是随 svip 附赠的副会员/畅听权益，单独 tvip 不等于 concept 播放权限（上游 privilege_lite.js）
+        let tvip_only = parse_account_vip(
+            &json!({"user_type": 0, "vip_type": 0, "busi_vip": [{"product_type":"tvip","is_vip":true}]}),
+            true,
+        );
+        assert!(tvip_only.music_vip && !tvip_only.concept_vip && !tvip_only.concept_access());
+        assert!(!parse_account_vip(&Value::Null, false).logged_in);
     }
 }
