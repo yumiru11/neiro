@@ -17,6 +17,7 @@ use crate::platform::{Platform, SRCAPPID, USER_AGENT};
 use crate::qr::qr_login_url;
 use crate::quality::{parse_account_vip, parse_privilege, privilege_body};
 use crate::session::{PlatformSession, SessionStore};
+use crate::{t, tf};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use reqwest::Method;
@@ -125,8 +126,9 @@ impl ApiRequest {
     }
 
     pub fn json_body(mut self, value: &Value) -> Result<Self> {
-        self.body = serde_json::to_vec(value)
-            .map_err(|e| Error::InvalidArgument(format!("请求体 JSON 序列化失败：{e}")))?;
+        self.body = serde_json::to_vec(value).map_err(|e| {
+            Error::InvalidArgument(tf!("domain.api.request_body_serialize_failed", "error" => e))
+        })?;
         self.content_type = Some("application/json; charset=utf-8".to_string());
         Ok(self)
     }
@@ -180,7 +182,7 @@ impl RawResponse {
         serde_json::from_slice(&self.bytes).map_err(|_| Error::Api {
             endpoint: "response".into(),
             status: self.status,
-            message: "响应非有效 JSON".into(),
+            message: t!("domain.api.invalid_response_json"),
         })
     }
 }
@@ -304,17 +306,17 @@ impl KugouClient {
                 media_builder = media_builder.no_proxy();
             } else {
                 let p = reqwest::Proxy::all(trimmed)
-                    .map_err(|_| Error::Config("代理地址无效".into()))?;
+                    .map_err(|_| Error::Config(t!("domain.api.invalid_proxy")))?;
                 api_builder = api_builder.proxy(p.clone());
                 media_builder = media_builder.proxy(p);
             }
         }
         let api_http = api_builder
             .build()
-            .map_err(|e| Error::Config(format!("初始化 HTTP 客户端失败：{e}")))?;
-        let media_http = media_builder
-            .build()
-            .map_err(|e| Error::Config(format!("初始化下载客户端失败：{e}")))?;
+            .map_err(|e| Error::Config(tf!("domain.api.http_client_init_failed", "error" => e)))?;
+        let media_http = media_builder.build().map_err(|e| {
+            Error::Config(tf!("domain.api.download_client_init_failed", "error" => e))
+        })?;
 
         Ok(Self {
             platform,
@@ -449,8 +451,9 @@ impl KugouClient {
         builder = builder.headers(headers);
         for (k, v) in &req.extra_headers {
             builder = builder.header(
-                HeaderName::from_bytes(k.as_bytes())
-                    .map_err(|_| Error::InvalidArgument(format!("非法请求头名称：{k}")))?,
+                HeaderName::from_bytes(k.as_bytes()).map_err(|_| {
+                    Error::InvalidArgument(tf!("domain.api.invalid_header_name", "name" => k))
+                })?,
                 header_value(v)?,
             );
         }
@@ -467,8 +470,9 @@ impl KugouClient {
         let headers = resp.headers().clone();
 
         if headers.contains_key("ssa-code") {
-            return Err(Error::SsaRequired(format!(
-                "端点 {endpoint_label} 返回安全验证标记"
+            return Err(Error::SsaRequired(tf!(
+                "domain.api.ssa_marker",
+                "endpoint" => endpoint_label
             )));
         }
 
@@ -513,7 +517,10 @@ impl KugouClient {
             return Err(Error::Api {
                 endpoint: endpoint_label,
                 status: status.as_u16(),
-                message: status.canonical_reason().unwrap_or("HTTP 错误").to_owned(),
+                message: status
+                    .canonical_reason()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| t!("domain.api.http_error")),
             });
         }
 
@@ -526,7 +533,7 @@ impl KugouClient {
             let val = raw.json().map_err(|_| Error::Api {
                 endpoint: endpoint_label.clone(),
                 status: raw.status,
-                message: "响应非有效 JSON".into(),
+                message: t!("domain.api.invalid_response_json"),
             })?;
             check_business_json(&endpoint_label, raw.status, &val)?;
         }
@@ -541,7 +548,7 @@ impl KugouClient {
         let val = raw.json().map_err(|_| Error::Api {
             endpoint: endpoint.clone(),
             status: raw.status,
-            message: "响应非有效 JSON".into(),
+            message: t!("domain.api.invalid_response_json"),
         })?;
         if check {
             check_business_json(&endpoint, raw.status, &val)?;
@@ -617,23 +624,25 @@ impl KugouClient {
         {
             let ec = v.get("error_code").map(|v| loose_i64(Some(v))).unwrap_or(0);
             if ec == 20028 {
-                return Err(Error::SsaRequired(
-                    "设备注册接口返回需要安全验证（20028）".into(),
-                ));
+                return Err(Error::SsaRequired(t!("domain.api.register_ssa_20028")));
             }
         }
         let dec = decrypt_register_response(&raw.bytes, &short_key).map_err(|e| {
-            Error::Crypto(format!("设备注册响应解密失败（HTTP {}）：{e}", raw.status))
+            Error::Crypto(tf!(
+                "domain.api.register_response_decrypt_failed",
+                "status" => raw.status,
+                "error" => e
+            ))
         })?;
         let val: Value = serde_json::from_slice(&dec)
-            .map_err(|_| Error::Crypto("设备注册解密结果不是 JSON".into()))?;
+            .map_err(|_| Error::Crypto(t!("domain.api.register_response_not_json")))?;
         if let Some(ec) = val
             .get("error_code")
             .map(|v| loose_i64(Some(v)))
             .filter(|&ec| ec != 0)
             && ec == 20028
         {
-            return Err(Error::SsaRequired("设备注册返回 error_code=20028".into()));
+            return Err(Error::SsaRequired(t!("domain.api.register_error_20028")));
         }
         let dfid = val
             .pointer("/data/dfid")
@@ -674,7 +683,7 @@ impl KugouClient {
             return Err(Error::Api {
                 endpoint: "qr_create".into(),
                 status: 200,
-                message: format!("未返回二维码 key：{}", summarize_api_json(&val)),
+                message: tf!("domain.api.qr_missing_key", "summary" => summarize_api_json(&val)),
             });
         }
         let url = qr_login_url(&key);
@@ -702,7 +711,7 @@ impl KugouClient {
                     return Err(Error::Api {
                         endpoint: "qr_check".into(),
                         status: 200,
-                        message: "二维码已授权但响应缺少 token/userid".into(),
+                        message: t!("domain.api.qr_missing_token_userid"),
                     });
                 }
                 self.session.update(self.platform, |s| {
@@ -738,8 +747,9 @@ impl KugouClient {
             if matches!(e, Error::SsaRequired(_)) {
                 return Err(e);
             }
-            on_event(QrEvent::PollWarning(format!(
-                "设备指纹预注册未完成（不影响尝试扫码）：{e}"
+            on_event(QrEvent::PollWarning(tf!(
+                "domain.api.dfid_preregister_warning",
+                "error" => e
             )));
         }
         let qr = self.qr_create().await?;
@@ -750,7 +760,7 @@ impl KugouClient {
 
         let deadline = tokio::time::Instant::now()
             .checked_add(timeout)
-            .ok_or_else(|| Error::InvalidArgument("扫码超时设置过大".into()))?;
+            .ok_or_else(|| Error::InvalidArgument(t!("domain.api.qr_timeout_too_large")))?;
         let mut last_state: Option<QrStatus> = None;
         let mut consecutive_errors = 0usize;
         loop {
@@ -760,7 +770,7 @@ impl KugouClient {
             };
             let result = tokio::time::timeout_at(deadline, poll)
                 .await
-                .map_err(|_| Error::Timeout("扫码登录超时".into()))?;
+                .map_err(|_| Error::Timeout(t!("domain.api.qr_login_timeout")))?;
             match result {
                 Ok(st) => {
                     consecutive_errors = 0;
@@ -768,22 +778,20 @@ impl KugouClient {
                         last_state.as_ref() != Some(&st) || matches!(st, QrStatus::Success { .. });
                     if changed {
                         let msg = match &st {
-                            QrStatus::Expired => "二维码已过期",
-                            QrStatus::Waiting => "等待扫码（请使用对应平台 App 扫码）",
-                            QrStatus::Scanned => "已扫码，请在手机上确认登录",
-                            QrStatus::Success { .. } => "登录成功",
+                            QrStatus::Expired => t!("domain.qr.status_expired"),
+                            QrStatus::Waiting => t!("domain.qr.status_waiting"),
+                            QrStatus::Scanned => t!("domain.qr.status_scanned"),
+                            QrStatus::Success { .. } => t!("domain.qr.status_success"),
                         };
                         on_event(QrEvent::Status {
                             status: st.clone(),
-                            message: msg.to_string(),
+                            message: msg,
                         });
                         last_state = Some(st.clone());
                     }
                     match st {
                         QrStatus::Expired => {
-                            return Err(Error::Qr(
-                                "二维码已过期，请重新执行 login 或在 TUI 中重新发起登录".into(),
-                            ));
+                            return Err(Error::Qr(t!("domain.qr.expired_relogin")));
                         }
                         QrStatus::Success { .. } => return self.session.snapshot(self.platform),
                         _ => {}
@@ -794,8 +802,9 @@ impl KugouClient {
                     consecutive_errors += 1;
                     on_event(QrEvent::PollWarning(truncate_chars(&e.to_string(), 160)));
                     if consecutive_errors >= 12 {
-                        return Err(Error::Qr(format!(
-                            "连续多次轮询二维码状态失败，最后错误：{e}"
+                        return Err(Error::Qr(tf!(
+                            "domain.qr.poll_failed",
+                            "error" => e
                         )));
                     }
                 }
@@ -824,7 +833,9 @@ impl KugouClient {
 
     pub async fn search(&self, keyword: &str, page: u32, pagesize: u32) -> Result<Vec<Song>> {
         if keyword.trim().is_empty() {
-            return Err(Error::InvalidArgument("搜索关键词不能为空".into()));
+            return Err(Error::InvalidArgument(t!(
+                "domain.api.search_keyword_empty"
+            )));
         }
         let mut req = ApiRequest::get(Service::Gateway, "/v2/search/song")
             .param("keyword", keyword.trim().to_string())
@@ -846,7 +857,7 @@ impl KugouClient {
             .ok_or_else(|| Error::Api {
                 endpoint: "search".into(),
                 status: 200,
-                message: format!("搜索响应缺少 data.lists：{}", summarize_api_json(&val)),
+                message: tf!("domain.api.search_missing_lists", "summary" => summarize_api_json(&val)),
             })?;
         Ok(lists.iter().filter_map(Song::from_search_value).collect())
     }
@@ -1014,7 +1025,7 @@ impl KugouClient {
             return Err(Error::Api {
                 endpoint: safe,
                 status: resp.status().as_u16(),
-                message: "封面下载 HTTP 状态非 2xx".into(),
+                message: t!("domain.api.cover_http_status"),
             });
         }
         read_bounded_body(resp, 12 * 1024 * 1024, &safe).await
@@ -1069,7 +1080,7 @@ impl KugouClient {
         let val: Value = serde_json::from_slice(&raw.bytes).map_err(|_| Error::Api {
             endpoint: "/v5/url".into(),
             status: raw.status,
-            message: "播放链接接口返回非 JSON".into(),
+            message: t!("domain.api.playback_not_json"),
         })?;
         check_business_json("/v5/url", raw.status, &val)?;
         Ok(parse_playback_value(&val))
@@ -1078,7 +1089,9 @@ impl KugouClient {
     async fn user_verify(&self) -> Result<String> {
         let session = self.session.snapshot(self.platform)?;
         if !session.is_logged_in() {
-            return Err(Error::AuthRequired("授权请求需要登录".into()));
+            return Err(Error::AuthRequired(t!(
+                "domain.api.auth_request_requires_login"
+            )));
         }
         if let Some(value) = self
             .user_auth_cache
@@ -1099,9 +1112,9 @@ impl KugouClient {
             .map(|v| loose_str(Some(v)))
             .unwrap_or_default();
         if auth.is_empty() {
-            return Err(Error::NotAuthorized(format!(
-                "user_verify 未返回用户 auth：{}",
-                summarize_api_json(&val)
+            return Err(Error::NotAuthorized(tf!(
+                "domain.api.user_verify_missing_auth",
+                "summary" => summarize_api_json(&val)
             )));
         }
         *self
@@ -1141,9 +1154,9 @@ impl KugouClient {
             .cloned()
             .unwrap_or(Value::Null);
         if song_auth.is_empty() && open_time.is_null() {
-            return Err(Error::NotAuthorized(format!(
-                "单曲 authorization 未返回 auth/open_time：{}",
-                summarize_api_json(&auth_val)
+            return Err(Error::NotAuthorized(tf!(
+                "domain.api.authorization_missing_auth",
+                "summary" => summarize_api_json(&auth_val)
             )));
         }
 
@@ -1189,7 +1202,7 @@ impl KugouClient {
         let val: Value = serde_json::from_slice(&raw.bytes).map_err(|_| Error::Api {
             endpoint: "/tracker/v5/url".into(),
             status: raw.status,
-            message: "Auth 播放链接接口返回非 JSON".into(),
+            message: t!("domain.api.auth_playback_not_json"),
         })?;
         check_business_json("/tracker/v5/url", raw.status, &val)?;
         Ok(parse_playback_value(&val))
@@ -1204,9 +1217,9 @@ impl KugouClient {
         resource_hash: &str,
     ) -> Result<ResolvedStream> {
         if resource_hash.trim().is_empty() {
-            return Err(Error::QualityDowngrade(format!(
-                "音质 {} 没有匹配的资源 hash，拒绝用其它音质 hash 代替",
-                q.as_param()
+            return Err(Error::QualityDowngrade(tf!(
+                "domain.api.quality_no_matching_hash",
+                "quality" => q.as_param()
             )));
         }
         let logged_in = self.session.snapshot(self.platform)?.is_logged_in();
@@ -1247,14 +1260,14 @@ impl KugouClient {
         if errors.len() == 1 {
             return Err(errors.remove(0));
         }
-        Err(Error::DownloadFailed(format!(
-            "{} 取链失败：{}",
-            q.label(),
-            errors
+        Err(Error::DownloadFailed(tf!(
+            "domain.api.resolve_stream_failed",
+            "quality" => q.label(),
+            "errors" => errors
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
-                .join("；"),
+                .join(&t!("domain.api.error_separator")),
         )))
     }
 
@@ -1287,9 +1300,9 @@ impl KugouClient {
         };
         let resp_ext = resp.extname.to_ascii_lowercase();
         if q.expects_lossless_hint() && matches!(resp_ext.trim_start_matches('.'), "mp3" | "aac") {
-            return Err(Error::QualityDowngrade(format!(
-                "{} 档位返回有损编码声明",
-                q.label()
+            return Err(Error::QualityDowngrade(tf!(
+                "domain.api.lossy_encoding_declared",
+                "quality" => q.label()
             )));
         }
         let urls = self.validate_playback(resp, resource_hash)?;
@@ -1306,22 +1319,22 @@ impl KugouClient {
         requested_hash: &str,
     ) -> Result<Vec<String>> {
         if resp.has_offset {
-            return Err(Error::NotAuthorized(
-                "接口仅提供带 `hash_offset` 的试听区间而非完整曲授权；本工具拒绝下载或拼接试听片段"
-                    .into(),
-            ));
+            return Err(Error::NotAuthorized(t!(
+                "domain.api.hash_offset_preview_rejected"
+            )));
         }
         if resp.status.is_some_and(|status| status <= 0) || resp.urls.is_empty() {
-            return Err(Error::NotAuthorized(format!(
-                "取链接口未返回可用 URL（status={:?}，{}）",
-                resp.status, resp.message
+            return Err(Error::NotAuthorized(tf!(
+                "domain.api.no_usable_url",
+                "status" => format!("{:?}", resp.status),
+                "message" => resp.message
             )));
         }
         if !resp.hash.is_empty() && !resp.hash.eq_ignore_ascii_case(requested_hash.trim()) {
-            return Err(Error::QualityDowngrade(format!(
-                "请求资源 hash {} 但接口返回 {}（疑似静默回落到其它音质资源）",
-                requested_hash.to_ascii_lowercase(),
-                resp.hash.to_ascii_lowercase()
+            return Err(Error::QualityDowngrade(tf!(
+                "domain.api.requested_hash_mismatch",
+                "requested" => requested_hash.to_ascii_lowercase(),
+                "actual" => resp.hash.to_ascii_lowercase()
             )));
         }
         Ok(resp.urls)
@@ -1352,7 +1365,7 @@ impl KugouClient {
         let val: Value = serde_json::from_slice(&raw.bytes).map_err(|_| Error::Api {
             endpoint: "lyric_search".into(),
             status: raw.status,
-            message: "歌词搜索响应非 JSON".into(),
+            message: t!("domain.api.lyric_search_not_json"),
         })?;
         let arr = val
             .get("candidates")
@@ -1406,7 +1419,7 @@ impl KugouClient {
         let val: Value = serde_json::from_slice(&raw.bytes).map_err(|_| Error::Api {
             endpoint: "lyric_download".into(),
             status: raw.status,
-            message: "歌词下载响应非 JSON".into(),
+            message: t!("domain.api.lyric_download_not_json"),
         })?;
         check_business_json("lyric_download", raw.status, &val)?;
         let content_b64 = val
@@ -1419,15 +1432,15 @@ impl KugouClient {
             return Err(Error::Api {
                 endpoint: "lyric_download".into(),
                 status: raw.status,
-                message: format!("歌词内容为空：{}", summarize_api_json(&val)),
+                message: tf!("domain.api.lyric_content_empty", "summary" => summarize_api_json(&val)),
             });
         }
-        let bytes = B64
-            .decode(content_b64.as_bytes())
-            .map_err(|e| Error::Crypto(format!("歌词 base64 解码失败：{e}")))?;
+        let bytes = B64.decode(content_b64.as_bytes()).map_err(|e| {
+            Error::Crypto(tf!("domain.api.lyric_base64_decode_failed", "error" => e))
+        })?;
         let contenttype = loose_i64(val.get("contenttype"));
         if bytes.len() > 2 * 1024 * 1024 {
-            return Err(Error::Verification("歌词数据超过 2 MiB".into()));
+            return Err(Error::Verification(t!("domain.api.lyric_too_large")));
         }
         if (bytes.starts_with(b"krc1") || contenttype == 0)
             && let Ok(krc) = crate::crypto::decode_krc_payload(&bytes)
@@ -1443,7 +1456,7 @@ impl KugouClient {
             }
         }
         let text = String::from_utf8(bytes)
-            .map_err(|_| Error::Crypto("歌词内容既不是有效 KRC 也不是 UTF-8 文本".into()))?
+            .map_err(|_| Error::Crypto(t!("domain.api.lyric_not_krc_or_utf8")))?
             .replace("\r\n", "\n");
         Ok(LyricDownload {
             lrc: text,
@@ -1455,7 +1468,8 @@ impl KugouClient {
 }
 
 fn header_value(s: &str) -> Result<HeaderValue> {
-    HeaderValue::from_str(s).map_err(|_| Error::InvalidArgument("HTTP 头包含非法控制字符".into()))
+    HeaderValue::from_str(s)
+        .map_err(|_| Error::InvalidArgument(t!("domain.api.invalid_header_control_char")))
 }
 
 pub fn now_secs() -> u64 {
@@ -1472,7 +1486,13 @@ async fn read_bounded_body(
 ) -> Result<Vec<u8>> {
     use futures_util::StreamExt;
 
-    let too_large = || Error::Verification(format!("{endpoint} 的响应超过 {limit} 字节"));
+    let too_large = || {
+        Error::Verification(tf!(
+            "domain.api.response_too_large",
+            "endpoint" => endpoint,
+            "limit" => limit
+        ))
+    };
     if response
         .content_length()
         .is_some_and(|size| size > limit as u64)
@@ -1505,8 +1525,15 @@ fn check_business_json(endpoint: &str, status: u16, val: &Value) -> Result<()> {
     if let Some(ec) = numeric_field(val.get("error_code")).filter(|&ec| ec != 0) {
         let message = summarize_api_json(val);
         return Err(match ec {
-            20017 | 20019 | 20011 => Error::AuthExpired(format!("{endpoint}：{message}")),
-            20028 => Error::SsaRequired(format!("error_code=20028（{message}）")),
+            20017 | 20019 | 20011 => Error::AuthExpired(tf!(
+                "domain.api.auth_expired_detail",
+                "endpoint" => endpoint,
+                "message" => message
+            )),
+            20028 => Error::SsaRequired(tf!(
+                "domain.api.ssa_20028_detail",
+                "message" => message
+            )),
             _ => Error::Api {
                 endpoint: endpoint.to_string(),
                 status,

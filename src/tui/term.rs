@@ -2,6 +2,7 @@
 //! bracketed paste、鼠标捕获与光标在各步独立 best-effort 恢复。
 
 use crate::error::{Error, Result};
+use crate::t;
 use crossterm::cursor;
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -43,9 +44,7 @@ impl TerminalGuard {
     /// 检查 TTY 后进入 raw mode + alternate screen（默认开启 bracketed paste，不默认捕获鼠标）。
     pub fn setup(mouse: bool) -> Result<(Self, Terminal<CrosstermBackend<Stdout>>)> {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-            return Err(Error::InvalidArgument(
-                "TUI 需要在交互式终端（TTY）中运行；非交互环境请使用 search / download 等 CLI 子命令".into(),
-            ));
+            return Err(Error::InvalidArgument(t!("tui.error.not_a_tty")));
         }
         enable_raw_mode().map_err(|e| Error::Io {
             path: "<stdin raw-mode>".into(),

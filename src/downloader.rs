@@ -10,6 +10,7 @@ use crate::lyric::fetch_lyrics_for_song;
 use crate::metadata::{self, CoverData};
 use crate::model::{ResolvedLyrics, Song};
 use crate::quality::{Quality, QualitySelection, candidate_qualities};
+use crate::{t, tf};
 use futures_util::StreamExt;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -115,7 +116,7 @@ pub(crate) async fn plan_candidates(
         Ok(accesses) => accesses,
         Err(e @ Error::SsaRequired(_)) => return Err(e),
         Err(e) => {
-            warnings.push(format!("权益预检暂不可用：{e}"));
+            warnings.push(tf!("domain.download.privilege_precheck_unavailable", "error" => e));
             Vec::new()
         }
     };
@@ -135,10 +136,10 @@ pub(crate) async fn plan_candidates(
                 if let QualitySelection::One(q) = selection
                     && q != dq
                 {
-                    warnings.push(format!(
-                        "--hash 锁定资源的预检音质为 {}，与指定的 {} 不一致，已按该资源实际音质档位取链",
-                        dq.label(),
-                        q.label()
+                    warnings.push(tf!(
+                        "domain.download.hash_quality_mismatch",
+                        "detected" => dq.label(),
+                        "requested" => q.label()
                     ));
                 }
                 dq
@@ -146,10 +147,7 @@ pub(crate) async fn plan_candidates(
             None => match selection {
                 QualitySelection::One(q) => q,
                 QualitySelection::Best => {
-                    warnings.push(
-                        "未能确认 --hash 资源的预检音质档位，取链使用 quality=128（将按返回 hash 与实测编码校验）"
-                            .into(),
-                    );
+                    warnings.push(t!("domain.download.hash_quality_unknown"));
                     Quality::K128
                 }
             },
@@ -174,7 +172,7 @@ pub(crate) async fn plan_candidates(
         match client.enrich_kmr(std::slice::from_mut(&mut enriched)).await {
             Ok(_) => {}
             Err(e @ Error::SsaRequired(_)) => return Err(e),
-            Err(e) => warnings.push(format!("无法补全资源信息：{e}")),
+            Err(e) => warnings.push(tf!("domain.download.enrich_failed", "error" => e)),
         }
     }
     let mut seen = HashSet::new();
@@ -221,9 +219,9 @@ pub(crate) async fn plan_candidates(
         }
     }
     if candidates.is_empty() {
-        return Err(Error::DownloadFailed(
-            "没有与所选音质和输出格式匹配的候选资源".into(),
-        ));
+        return Err(Error::DownloadFailed(t!(
+            "domain.download.no_matching_candidate"
+        )));
     }
     Ok((candidates, warnings))
 }
@@ -237,7 +235,7 @@ pub async fn download_one(
 ) -> Result<crate::model::ExportOutcome> {
     let cfg = ov.effective_config(&client.cfg);
     let selection = ov.selection;
-    progress(DownloadEvent::Stage("音质权益预检".into()));
+    progress(DownloadEvent::Stage(t!("domain.download.stage_precheck")));
     let (candidates, warnings) = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err(Error::Cancelled),
@@ -252,10 +250,10 @@ pub async fn download_one(
         for (index, candidate) in candidates.into_iter().enumerate() {
             let q = candidate.quality;
             progress(DownloadEvent::AttemptStarted);
-            progress(DownloadEvent::Stage(format!(
-                "解析直链（候选 {}：{}）",
-                index + 1,
-                q.label()
+            progress(DownloadEvent::Stage(tf!(
+                "domain.download.stage_resolve",
+                "index" => index + 1,
+                "quality" => q.label()
             )));
             let attempt = async {
                 let stream = client
@@ -269,10 +267,12 @@ pub async fn download_one(
                     .prefix(".neiro-dl-")
                     .tempfile_in(&cfg.output_dir)
                     .map_err(|e| Error::io_path(&cfg.output_dir, e))?;
-                progress(DownloadEvent::Stage("下载音频".into()));
+                progress(DownloadEvent::Stage(t!("domain.download.stage_download")));
                 download_urls_to_file(client, &stream.urls, tmp.path(), progress, cancel, &cfg)
                     .await?;
-                progress(DownloadEvent::Stage("音频校验（ffprobe）".into()));
+                progress(DownloadEvent::Stage(t!(
+                    "domain.download.stage_verify_audio"
+                )));
                 let source = probe_audio(tmp.path()).await?;
                 let plan = build_export_plan(song, q, &source, &cfg)?;
                 Ok::<_, Error>((tmp, source, plan))
@@ -298,12 +298,20 @@ pub async fn download_one(
         }
         let details = failures
             .iter()
-            .map(|(q, e)| format!("{}：{}", q.label(), short_err(e)))
+            .map(|(q, e)| {
+                tf!(
+                    "domain.download.candidate_failure_item",
+                    "quality" => q.label(),
+                    "error" => short_err(e)
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n  - ");
-        Err(Error::DownloadFailed(format!(
-            "曲目《{} - {}》的候选均失败：\n  - {details}",
-            song.artist, song.title
+        Err(Error::DownloadFailed(tf!(
+            "domain.download.all_candidates_failed",
+            "artist" => song.artist,
+            "title" => song.title,
+            "details" => details
         )))
     };
     let extras = async {
@@ -330,49 +338,49 @@ pub async fn download_one(
 
     let mut warnings = warnings;
     if song.duration_ms == 0 {
-        warnings.push("曲目缺少预期时长，无法比对音频完整性".into());
+        warnings.push(t!("domain.download.missing_expected_duration"));
     }
+    let mut lyrics_warned = false;
     let lyrics = match extras.0 {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
-            warnings.push(format!("歌词不可用：{e}"));
+            warnings.push(tf!("domain.download.lyrics_unavailable", "error" => e));
+            lyrics_warned = true;
             None
         }
         Err(_) => {
-            warnings.push("等待歌词超时".into());
+            warnings.push(t!("domain.download.lyrics_timeout"));
+            lyrics_warned = true;
             None
         }
     };
-    if (cfg.embed_lyrics || cfg.write_lrc)
-        && lyrics.is_none()
-        && !warnings.iter().any(|w| w.contains("歌词"))
-    {
-        warnings.push("未找到匹配的歌词".into());
+    if (cfg.embed_lyrics || cfg.write_lrc) && lyrics.is_none() && !lyrics_warned {
+        warnings.push(t!("domain.download.lyrics_not_found"));
     }
     let cover = match extras.1 {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
-            warnings.push(format!("封面不可用：{e}"));
+            warnings.push(tf!("domain.download.cover_unavailable", "error" => e));
             None
         }
         Err(_) => {
-            warnings.push("等待封面超时".into());
+            warnings.push(t!("domain.download.cover_timeout"));
             None
         }
     };
     let q = candidate.quality;
     if candidate.alternate_encoding {
-        warnings.push(format!("使用 {} 档位的备用编码资源", q.label()));
+        warnings.push(tf!("domain.download.alternate_encoding_used", "quality" => q.label()));
     }
     if matches!(selection, QualitySelection::One(requested) if requested != q) {
-        warnings.push(format!(
-            "音质由 {} 回退到 {}",
-            req_q_label(selection),
-            q.label()
+        warnings.push(tf!(
+            "domain.download.quality_fallback",
+            "requested" => req_q_label(selection),
+            "actual" => q.label()
         ));
     }
 
-    progress(DownloadEvent::Stage("转码与写入标签/封面/歌词".into()));
+    progress(DownloadEvent::Stage(t!("domain.download.stage_finalize")));
     let outcome = finalize_export(
         tmp,
         song,
@@ -388,7 +396,7 @@ pub async fn download_one(
         warnings,
     )
     .await?;
-    progress(DownloadEvent::Stage("完成".into()));
+    progress(DownloadEvent::Stage(t!("domain.download.stage_done")));
     Ok(outcome)
 }
 
@@ -444,7 +452,9 @@ async fn download_urls_to_file(
             }
             if round > 0 || idx > 0 {
                 progress(DownloadEvent::AttemptStarted);
-                progress(DownloadEvent::Stage("切换下载源重试".into()));
+                progress(DownloadEvent::Stage(t!(
+                    "domain.download.stage_retry_source"
+                )));
             }
             match download_single_url(client, url, dest, progress, cancel, cfg).await {
                 Ok(n) => return Ok(n),
@@ -476,7 +486,7 @@ async fn download_urls_to_file(
     }
     Err(last_err.unwrap_or_else(|| Error::Http {
         endpoint: "media".into(),
-        message: "没有可用的下载 URL".into(),
+        message: t!("domain.download.no_usable_url"),
     }))
 }
 
@@ -495,7 +505,7 @@ async fn download_single_url(
     let resp = tokio::select! {
         _ = cancel.cancelled() => return Err(Error::Cancelled),
         r = tokio::time::timeout(connect_wait, &mut send_fut) => r
-            .map_err(|_| Error::Timeout(format!("连接/响应头超时：{safe}")))?
+            .map_err(|_| Error::Timeout(tf!("domain.download.connect_timeout", "endpoint" => safe)))?
             .map_err(|e| Error::http(&safe, e))?,
     };
     let status = resp.status();
@@ -503,14 +513,12 @@ async fn download_single_url(
         return Err(Error::Api {
             endpoint: safe,
             status: status.as_u16(),
-            message: format!("CDN 下载返回 HTTP {}", status.as_u16()),
+            message: tf!("domain.download.cdn_http_status", "status" => status.as_u16()),
         });
     }
     let total = resp.content_length().filter(|v| *v > 0);
     if resp.headers().contains_key(reqwest::header::CONTENT_RANGE) {
-        return Err(Error::Verification(
-            "媒体响应携带分段范围，已拒绝导出".into(),
-        ));
+        return Err(Error::Verification(t!("domain.download.range_rejected")));
     }
     let idle = client.body_idle_timeout();
     let mut stream = resp.bytes_stream();
@@ -533,9 +541,10 @@ async fn download_single_url(
                 match r {
                     Ok(c) => c,
                     Err(_) => {
-                        return Err(Error::Timeout(format!(
-                            "下载数据空闲超时（{}s 无新数据）：{safe}",
-                            idle.as_secs()
+                        return Err(Error::Timeout(tf!(
+                            "domain.download.idle_timeout",
+                            "seconds" => idle.as_secs(),
+                            "endpoint" => safe
                         )));
                     }
                 }
@@ -550,9 +559,9 @@ async fn download_single_url(
             head_buf.extend_from_slice(&bytes[..bytes.len().min(32)]);
             if head_buf.len() >= 12 {
                 if !looks_like_audio_magic(&head_buf) {
-                    return Err(Error::Verification(format!(
-                        "下载内容文件头不是已知音频格式（前 16 字节 hex: {}），可能是错误页、加密或异常响应，已中止并删除临时文件",
-                        hex::encode(&head_buf[..head_buf.len().min(16)])
+                    return Err(Error::Verification(tf!(
+                        "domain.download.bad_magic",
+                        "hex" => hex::encode(&head_buf[..head_buf.len().min(16)])
                     )));
                 }
                 magic_checked = true;
@@ -580,20 +589,21 @@ async fn download_single_url(
     drop(file);
 
     if !magic_checked {
-        return Err(Error::Verification(
-            "下载文件为空或不足 12 字节文件头".into(),
-        ));
+        return Err(Error::Verification(t!("domain.download.empty_file")));
     }
     if written < 1024 {
-        return Err(Error::Verification(format!(
-            "下载文件仅 {written} 字节，不可能是完整音频"
+        return Err(Error::Verification(tf!(
+            "domain.download.file_too_small",
+            "written" => written
         )));
     }
     if let Some(t) = total
         && written != t
     {
-        return Err(Error::Verification(format!(
-            "下载字节数不完整（收到 {written}，Content-Length 期望 {t}）"
+        return Err(Error::Verification(tf!(
+            "domain.download.incomplete_bytes",
+            "written" => written,
+            "expected" => t
         )));
     }
     Ok(written)

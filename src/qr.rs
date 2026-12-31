@@ -1,12 +1,13 @@
 //! 本地二维码生成与终端渲染（不依赖上游返回的二维码图片，支持 Nerd Font 无关环境）。
 
 use crate::error::{Error, Result};
+use crate::tf;
 use qrcode::{Color, QrCode};
 
 /// 生成二维码布尔矩阵，`true` 表示深色模块；四周包含 `quiet_zone` 宽的白边。
 pub fn qr_matrix(content: &str, quiet_zone: usize) -> Result<Vec<Vec<bool>>> {
     let code = QrCode::new(content.as_bytes())
-        .map_err(|e| Error::InvalidArgument(format!("二维码编码失败：{e}")))?;
+        .map_err(|e| Error::InvalidArgument(tf!("domain.qr.encode_failed", "error" => e)))?;
     let width = code.width();
     let colors = code.into_colors();
     let total = width + quiet_zone * 2;
@@ -89,7 +90,7 @@ pub fn save_qr_png(content: &str, path: &std::path::Path) -> Result<()> {
     let mut png = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageLuma8(buf)
         .write_to(&mut png, image::ImageFormat::Png)
-        .map_err(|e| Error::Tag(format!("保存二维码 PNG 失败：{e}")))?;
+        .map_err(|e| Error::Tag(tf!("domain.qr.png_save_failed", "error" => e)))?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| Error::io_path(parent, e))?;
     {
         use std::io::Write;

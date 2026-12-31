@@ -8,6 +8,7 @@ use crate::downloader::JobOverrides;
 use crate::model::{QualityAccess, ResolvedLyrics, Song};
 use crate::platform::Platform;
 use crate::quality::{Quality, QualitySelection};
+use crate::{t, t_static, tf};
 use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -72,12 +73,12 @@ impl DetailTab {
         Self::ALL[(idx + Self::ALL.len() - 1) % Self::ALL.len()]
     }
 
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Lyrics => "歌词",
-            Self::Quality => "音质权益",
-            Self::Cover => "封面",
-            Self::Info => "曲目信息",
+            Self::Lyrics => t_static!("tui.tab.lyrics"),
+            Self::Quality => t_static!("tui.tab.quality"),
+            Self::Cover => t_static!("tui.tab.cover"),
+            Self::Info => t_static!("tui.tab.info"),
         }
     }
 }
@@ -93,14 +94,14 @@ pub enum TaskStatus {
 }
 
 impl TaskStatus {
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Queued => "排队中",
-            Self::Running => "下载中",
-            Self::Cancelling => "正在取消",
-            Self::Done => "已完成",
-            Self::Failed => "失败",
-            Self::Cancelled => "已取消",
+            Self::Queued => t_static!("tui.task.queued"),
+            Self::Running => t_static!("tui.task.running"),
+            Self::Cancelling => t_static!("tui.task.cancelling"),
+            Self::Done => t_static!("tui.task.done"),
+            Self::Failed => t_static!("tui.task.failed"),
+            Self::Cancelled => t_static!("tui.task.cancelled"),
         }
     }
 
@@ -189,7 +190,7 @@ impl ExportSettings {
 
     pub fn quality_label(&self) -> String {
         match self.selection {
-            QualitySelection::Best => "自动最优".to_string(),
+            QualitySelection::Best => t!("tui.quality.auto_best"),
             QualitySelection::One(q) => q.label().to_string(),
         }
     }
@@ -205,14 +206,14 @@ impl ExportSettings {
         match self.format {
             OutputFormat::Mp3 => "MP3",
             OutputFormat::Flac => "FLAC",
-            OutputFormat::Source => "源格式",
+            OutputFormat::Source => t_static!("tui.format.source"),
         }
     }
 
     pub fn channels_short(&self) -> &'static str {
         match self.channels {
-            ChannelMode::Source => "源声道",
-            ChannelMode::Stereo => "立体声2.0",
+            ChannelMode::Source => t_static!("tui.channels.source"),
+            ChannelMode::Stereo => t_static!("tui.channels.stereo"),
         }
     }
 
@@ -312,20 +313,22 @@ pub enum Modal {
 pub const SEARCH_PAGE_SIZE: u32 = 30;
 
 impl Modal {
-    pub const EXPORT_FIELDS: [&'static str; 12] = [
-        "导出格式",
-        "音质策略",
-        "声道处理",
-        "内嵌歌词",
-        "同名 .lrc",
-        "内嵌封面",
-        "另存封面",
-        "覆盖已有文件",
-        "允许降档回退",
-        "严格模式",
-        "MP3 码率",
-        "输出目录",
-    ];
+    pub fn export_fields() -> [&'static str; 12] {
+        [
+            t_static!("tui.export_field.format"),
+            t_static!("tui.export_field.quality"),
+            t_static!("tui.export_field.channels"),
+            t_static!("tui.export_field.embed_lyrics"),
+            t_static!("tui.export_field.write_lrc"),
+            t_static!("tui.export_field.embed_cover"),
+            t_static!("tui.export_field.save_cover"),
+            t_static!("tui.export_field.overwrite"),
+            t_static!("tui.export_field.fallback"),
+            t_static!("tui.export_field.strict"),
+            t_static!("tui.export_field.bitrate"),
+            t_static!("tui.export_field.output_dir"),
+        ]
+    }
 
     pub const DIR_FIELD: usize = 11;
 
@@ -613,7 +616,7 @@ impl App {
             modal: None,
             logged_in: false,
             userid: 0,
-            vip_label: "未登录".into(),
+            vip_label: t!("tui.login.not_logged_in"),
             account_loading: false,
             login_busy: false,
             login_generation: 0,
@@ -629,7 +632,7 @@ impl App {
             selection_changed_at: Instant::now(),
             last_preview_key: None,
             mouse_capture: false,
-            status_message: "就绪 · 按 / 输入关键词搜索，按 ? 查看帮助".into(),
+            status_message: t!("tui.status.ready"),
             spinner_tick: 0,
             should_quit: false,
         }
@@ -639,9 +642,9 @@ impl App {
         self.logged_in = logged_in;
         self.userid = userid;
         if !logged_in {
-            self.vip_label = "未登录".into();
-        } else if self.vip_label == "未登录" {
-            self.vip_label = "查询会员状态中…".into();
+            self.vip_label = t!("tui.login.not_logged_in");
+        } else if self.vip_label == t!("tui.login.not_logged_in") {
+            self.vip_label = t!("tui.login.status_querying");
         }
     }
 
@@ -693,7 +696,7 @@ impl App {
                         .queue_selected
                         .saturating_sub(usize::from(index < self.queue_selected));
                 } else {
-                    self.status_message = "队列已满，剩余曲目未入队".into();
+                    self.status_message = t!("tui.status.queue_full");
                     break;
                 }
             }
@@ -705,7 +708,7 @@ impl App {
                 song,
                 ov,
                 status: TaskStatus::Queued,
-                stage: "等待执行".into(),
+                stage: t!("tui.status.waiting"),
                 downloaded: 0,
                 total: None,
                 speed_bps: 0,
@@ -730,7 +733,7 @@ impl App {
             if task.status.is_active() {
                 task.cancel.cancel();
                 task.status = TaskStatus::Cancelling;
-                task.stage = "正在取消".into();
+                task.stage = t!("tui.status.cancelling");
                 return true;
             }
             // 已结束任务：从列表移除
@@ -758,7 +761,7 @@ impl App {
             if task.status.is_active() {
                 task.cancel.cancel();
                 task.status = TaskStatus::Cancelling;
-                task.stage = "正在取消".into();
+                task.stage = t!("tui.status.cancelling");
             }
         }
     }
@@ -768,7 +771,7 @@ impl App {
         if self.queue_selected >= self.queue.len() {
             self.queue_selected = self.queue.len().saturating_sub(1);
         }
-        self.status_message = "已清理已结束的队列记录".into();
+        self.status_message = t!("tui.status.cleared_finished");
     }
 
     pub fn start_search(&mut self, query: String, page: u32) -> AppCommand {
@@ -892,11 +895,13 @@ impl App {
                     Ok(mut songs) => {
                         songs.retain(|s| !s.hash.is_empty());
                         self.status_message = if songs.is_empty() {
-                            format!("未找到与「{query}」匹配的歌曲")
+                            tf!("tui.status.no_match", "query" => query)
                         } else {
-                            format!(
-                                "「{query}」找到 {} 首（第 {page} 页，PgDn 翻页）",
-                                songs.len()
+                            tf!(
+                                "tui.status.found",
+                                "query" => query,
+                                "count" => songs.len(),
+                                "page" => page
                             )
                         };
                         self.songs = songs;
@@ -904,7 +909,7 @@ impl App {
                     Err(e) => {
                         self.songs.clear();
                         self.search_error = Some(e.clone());
-                        self.status_message = format!("搜索失败：{e}");
+                        self.status_message = tf!("tui.status.search_failed", "error" => e);
                     }
                 }
             }
@@ -924,7 +929,7 @@ impl App {
                 if self.is_epoch_current(&key, epoch) {
                     let entry = match result {
                         Ok(Some(l)) => LyricPreview::Ready(l),
-                        Ok(None) => LyricPreview::NotFound("没有找到匹配的歌词".into()),
+                        Ok(None) => LyricPreview::NotFound(t!("tui.status.lyric_not_found")),
                         Err(e) => LyricPreview::Error(e),
                     };
                     self.lyric_cache.insert(key.clone(), entry);
@@ -959,12 +964,12 @@ impl App {
                     }
                     Err(e) => {
                         if self.logged_in {
-                            self.vip_label = "会员状态未确认".into();
+                            self.vip_label = t!("tui.status.vip_unknown");
                         }
                         self.status_message = if after_login {
-                            format!("扫码完成，会话已保存。会员查询失败：{e}")
+                            tf!("tui.status.login_saved_vip_failed", "error" => e)
                         } else {
-                            format!("会员状态查询失败：{e}")
+                            tf!("tui.status.vip_query_failed", "error" => e)
                         };
                     }
                 }
@@ -976,31 +981,31 @@ impl App {
                         self.modal = Some(Modal::Login {
                             url,
                             matrix,
-                            status: format!(
-                                "请使用「{}」扫码登录（token 仅保存在当前平台命名空间）",
-                                self.platform.app_name()
+                            status: tf!(
+                                "tui.login.created",
+                                "platform" => self.platform.app_name()
                             ),
                         });
                     }
                     crate::api::QrEvent::Status { status, message } => {
                         if let Some(Modal::Login { status: s, .. }) = self.modal.as_mut() {
                             *s = match status {
-                                crate::api::QrStatus::Waiting => format!("等待扫码… {message}"),
+                                crate::api::QrStatus::Waiting => {
+                                    tf!("tui.login.waiting", "message" => message)
+                                }
                                 crate::api::QrStatus::Scanned => {
-                                    format!("已扫码，请在手机上确认… {message}")
+                                    tf!("tui.login.scanned", "message" => message)
                                 }
-                                crate::api::QrStatus::Expired => {
-                                    "二维码已过期，按 r 重新生成，Esc 关闭".to_string()
-                                }
+                                crate::api::QrStatus::Expired => t!("tui.login.expired"),
                                 crate::api::QrStatus::Success { .. } => {
-                                    "登录成功，正在保存会话…".to_string()
+                                    t!("tui.login.success_saving")
                                 }
                             };
                         }
                     }
                     crate::api::QrEvent::PollWarning(w) => {
                         if let Some(Modal::Login { status: s, .. }) = self.modal.as_mut() {
-                            s.push_str(&format!("\n提示：{w}"));
+                            s.push_str(&tf!("tui.login.warning", "warning" => w));
                         }
                     }
                 }
@@ -1023,20 +1028,20 @@ impl App {
                         self.invalidate_account_previews();
                         self.selection_changed_at = Instant::now();
                         self.set_account_snapshot(sess.is_logged_in(), sess.userid);
-                        self.vip_label = "已登录（会员状态待刷新）".into();
+                        self.vip_label = t!("tui.login.vip_pending");
                         self.modal = None;
-                        self.status_message = format!(
-                            "{} 扫码登录成功（userid={}）",
-                            self.platform.app_name(),
-                            self.userid
+                        self.status_message = tf!(
+                            "tui.status.login_success",
+                            "platform" => self.platform.app_name(),
+                            "userid" => self.userid
                         );
                         return vec![AppCommand::RefreshAccount { after_login: true }];
                     }
                     Err(e) => {
                         if let Some(Modal::Login { status, .. }) = self.modal.as_mut() {
-                            *status = format!("登录失败：{e}\n按 r 重试，Esc 关闭");
+                            *status = tf!("tui.status.login_failed_retry", "error" => e);
                         } else {
-                            self.status_message = format!("登录失败：{e}");
+                            self.status_message = tf!("tui.status.login_failed", "error" => e);
                         }
                     }
                 }
@@ -1050,9 +1055,9 @@ impl App {
                     Ok(()) => {
                         self.set_account_snapshot(false, 0);
                         self.invalidate_account_previews();
-                        self.status_message = "已退出当前平台登录".into();
+                        self.status_message = t!("tui.status.logged_out");
                     }
-                    Err(e) => self.status_message = format!("退出登录失败：{e}"),
+                    Err(e) => self.status_message = tf!("tui.status.logout_failed", "error" => e),
                 }
             }
             AppEvent::DownloadProgress { task_id, event } => {
@@ -1097,45 +1102,49 @@ impl App {
                 if let Some(task) = self.queue.iter_mut().find(|t| t.id == task_id) {
                     if cancelled {
                         task.status = TaskStatus::Cancelled;
-                        task.stage = "已取消".into();
-                        self.status_message =
-                            format!("已取消：{} - {}", task.song.artist, task.song.title);
+                        task.stage = t!("tui.task.cancelled");
+                        self.status_message = tf!(
+                            "tui.status.cancelled_item",
+                            "artist" => task.song.artist,
+                            "title" => task.song.title
+                        );
                     } else {
                         match result {
                             Ok(out) => {
                                 task.status = TaskStatus::Done;
                                 task.output = Some(out.path.clone());
-                                task.summary = Some(format!(
-                                    "{} · {} · 标签{} 歌词{} 封面{}",
-                                    out.actual_quality_label,
-                                    if out.transcoded {
-                                        "已转码"
+                                task.summary = Some(tf!(
+                                    "tui.status.export_summary",
+                                    "quality" => out.actual_quality_label,
+                                    "codec" => if out.transcoded {
+                                        t!("tui.status.transcoded")
                                     } else {
-                                        "原编码直出"
+                                        t!("tui.status.direct_encode")
                                     },
-                                    if out.tags_written { "✓" } else { "✗" },
-                                    if out.lyrics_embedded { "✓" } else { "-" },
-                                    if out.cover_embedded { "✓" } else { "-" },
+                                    "tags" => if out.tags_written { "✓" } else { "✗" },
+                                    "lyrics" => if out.lyrics_embedded { "✓" } else { "-" },
+                                    "cover" => if out.cover_embedded { "✓" } else { "-" }
                                 ));
                                 task.stage = out
                                     .path
                                     .file_name()
                                     .map(|n| n.to_string_lossy().into_owned())
-                                    .unwrap_or_else(|| "导出完成".into());
+                                    .unwrap_or_else(|| t!("tui.status.exported"));
                                 for w in &out.warnings {
                                     task.warnings.push(w.clone());
                                 }
-                                self.status_message = format!(
-                                    "导出完成：{}（{}）",
-                                    out.actual_quality_label,
-                                    out.path.display()
+                                self.status_message = tf!(
+                                    "tui.status.export_done",
+                                    "quality" => out.actual_quality_label,
+                                    "path" => out.path.display()
                                 );
                             }
                             Err(e) => {
                                 task.status = TaskStatus::Failed;
                                 task.error = Some(e.clone());
-                                task.stage = "导出失败".into();
-                                self.status_message = format!("导出失败：{e}");
+                                task.stage = t!("tui.status.export_failed");
+                                self.status_message =
+                                    tf!("tui.status.export_failed_msg", "error" => e);
                             }
                         }
                     }
@@ -1148,7 +1157,7 @@ impl App {
     pub fn open_export_modal(&mut self) {
         let targets = self.target_songs();
         if targets.is_empty() {
-            self.status_message = "当前没有可导出的歌曲".into();
+            self.status_message = t!("tui.status.nothing_to_export");
             return;
         }
         self.input_mode = false;
@@ -1167,10 +1176,10 @@ impl App {
         if self.active_task_count() > 0 {
             self.modal = Some(Modal::Confirm {
                 action: ConfirmAction::Quit,
-                title: "仍有下载任务正在进行".into(),
-                detail: format!(
-                    "当前有 {} 个活动任务。确认退出将取消全部未完成任务并清理临时文件。",
-                    self.active_task_count()
+                title: t!("tui.confirm.quit.title"),
+                detail: tf!(
+                    "tui.confirm.quit.detail",
+                    "count" => self.active_task_count()
                 ),
             });
         } else {
@@ -1233,13 +1242,13 @@ impl App {
             KeyCode::Esc => {
                 if !self.selected_keys.is_empty() {
                     self.selected_keys.clear();
-                    self.status_message = "已清除多选".into();
+                    self.status_message = t!("tui.status.cleared_selection");
                 } else if self.focus == FocusPane::Detail {
                     self.focus = FocusPane::List;
                 } else if narrow && self.narrow_show_detail {
                     self.narrow_show_detail = false;
                 } else {
-                    self.status_message = "按 q 退出，按 ? 查看帮助".into();
+                    self.status_message = t!("tui.status.esc_quit_hint");
                 }
             }
             KeyCode::Char('/') | KeyCode::Char('i') => {
@@ -1336,7 +1345,7 @@ impl App {
                 if !songs.is_empty() {
                     let ov = self.settings.to_overrides(&self.base_cfg);
                     let count = songs.len();
-                    self.status_message = format!("已将 {count} 首加入下载队列（按 2 查看进度）");
+                    self.status_message = tf!("tui.status.enqueued_count", "count" => count);
                     cmds.push(AppCommand::Enqueue {
                         songs,
                         overrides: ov,
@@ -1350,22 +1359,24 @@ impl App {
                     OutputFormat::Source => OutputFormat::Mp3,
                 };
                 if self.settings.format == OutputFormat::Flac {
-                    self.status_message =
-                        "已切换 FLAC 导出：源非无损时将拒绝导出，绝不生成假无损".into();
+                    self.status_message = t!("tui.status.flac_switched");
                 } else {
-                    self.status_message = format!("导出格式：{}", self.settings.format_short());
+                    self.status_message =
+                        tf!("tui.status.format_now", "format" => self.settings.format_short());
                 }
             }
             KeyCode::Char('Q') => {
                 self.settings.cycle_quality(true);
-                self.status_message = format!("音质策略：{}", self.settings.quality_label());
+                self.status_message =
+                    tf!("tui.status.quality_now", "quality" => self.settings.quality_label());
             }
             KeyCode::Char('C') => {
                 self.settings.channels = match self.settings.channels {
                     ChannelMode::Source => ChannelMode::Stereo,
                     ChannelMode::Stereo => ChannelMode::Source,
                 };
-                self.status_message = format!("声道处理：{}", self.settings.channels_short());
+                self.status_message =
+                    tf!("tui.status.channels_now", "channels" => self.settings.channels_short());
             }
             KeyCode::Char('L') => {
                 self.settings.embed_lyrics = !self.settings.embed_lyrics;
@@ -1389,18 +1400,20 @@ impl App {
                 self.detail_scroll = 0;
             }
             KeyCode::Char('u') if !self.logout_busy => {
-                cmds.push(self.begin_login("正在请求二维码…"));
+                cmds.push(self.begin_login(&t!("tui.status.receiving_qr")));
             }
             KeyCode::Char('U') if !self.logout_busy => {
                 if self.logged_in {
                     self.modal = Some(Modal::Confirm {
                         action: ConfirmAction::Logout,
-                        title: format!("退出 {} 登录？", self.platform.app_name()),
-                        detail: "仅清除当前平台的 token/userid/t1，保留设备指纹与另一平台会话。"
-                            .into(),
+                        title: tf!(
+                            "tui.confirm.logout.title",
+                            "platform" => self.platform.app_name()
+                        ),
+                        detail: t!("tui.confirm.logout.detail"),
                     });
                 } else {
-                    self.status_message = "当前平台未登录，按 u 扫码登录".into();
+                    self.status_message = t!("tui.status.not_logged_in");
                 }
             }
             KeyCode::Char('r') if !self.logout_busy => {
@@ -1423,10 +1436,9 @@ impl App {
                     {
                         let id = task.id;
                         self.cancel_task_by_id(id);
-                        self.status_message = "已请求取消该歌曲的下载".into();
+                        self.status_message = t!("tui.status.cancel_requested");
                     } else {
-                        self.status_message =
-                            "该歌曲当前没有活动下载任务（切到 2 队列视图管理）".into();
+                        self.status_message = t!("tui.status.no_active_task");
                     }
                 }
             }
@@ -1434,8 +1446,8 @@ impl App {
                 if self.active_task_count() > 0 {
                     self.modal = Some(Modal::Confirm {
                         action: ConfirmAction::CancelAll,
-                        title: "取消全部活动任务？".into(),
-                        detail: "将取消所有排队中与下载中的任务并清理未完成的临时文件。".into(),
+                        title: t!("tui.confirm.cancel_all.title"),
+                        detail: t!("tui.confirm.cancel_all.detail"),
                     });
                 } else {
                     self.clear_finished_tasks();
@@ -1445,9 +1457,9 @@ impl App {
             KeyCode::Char('m') => {
                 self.mouse_capture = !self.mouse_capture;
                 self.status_message = if self.mouse_capture {
-                    "鼠标捕获已开启（终端内按住 Shift 仍可框选复制）".into()
+                    t!("tui.status.mouse_on")
                 } else {
-                    "鼠标捕获已关闭（可直接框选复制终端文本）".into()
+                    t!("tui.status.mouse_off")
                 };
                 cmds.push(AppCommand::SetMouseCapture(self.mouse_capture));
             }
@@ -1681,10 +1693,12 @@ impl App {
                         self.modal = None;
                         self.login_busy = false;
                         self.login_generation = self.login_generation.wrapping_add(1);
-                        self.status_message = "已关闭扫码登录窗口".into();
+                        self.status_message = t!("tui.status.closed_login");
                         return vec![AppCommand::RefreshAccount { after_login: false }];
                     }
-                    KeyCode::Char('r') => return vec![self.begin_login("正在重新请求二维码…")],
+                    KeyCode::Char('r') => {
+                        return vec![self.begin_login(&t!("tui.status.retrying_qr"))];
+                    }
                     _ => {}
                 }
             }
@@ -1706,14 +1720,14 @@ impl App {
                 self.logout_busy = true;
                 self.account_loading = false;
                 self.account_generation = self.account_generation.wrapping_add(1);
-                self.status_message = "正在退出登录…".into();
+                self.status_message = t!("tui.status.logging_out");
                 return vec![AppCommand::Logout {
                     id: self.account_generation,
                 }];
             }
             ConfirmAction::CancelAll => {
                 self.cancel_all_tasks();
-                self.status_message = "已请求取消全部活动下载任务".into();
+                self.status_message = t!("tui.status.cancel_all_requested");
             }
         }
         Vec::new()
@@ -1796,7 +1810,7 @@ impl App {
                     *cursor = cursor.saturating_sub(1);
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
-                    *cursor = (*cursor + 1).min(Modal::EXPORT_FIELDS.len() - 1);
+                    *cursor = (*cursor + 1).min(Modal::export_fields().len() - 1);
                 }
                 KeyCode::Left | KeyCode::Char('h') => {
                     cycle_export_field(draft, *cursor, -1);
@@ -1834,7 +1848,7 @@ impl App {
             }
             self.settings = draft.clone();
             let ov = draft.to_overrides(&self.base_cfg);
-            self.status_message = format!("已开始导出 {} 首歌曲", songs.len());
+            self.status_message = tf!("tui.status.export_started", "count" => songs.len());
             return vec![AppCommand::Enqueue {
                 songs,
                 overrides: ov,
@@ -2383,15 +2397,15 @@ mod tests {
             "to_overrides 不得因 fallback 静默关闭 strict"
         );
 
-        let strict_idx = Modal::EXPORT_FIELDS
+        let strict_idx = Modal::export_fields()
             .iter()
             .position(|f| *f == "严格模式")
             .expect("导出设置弹窗应提供独立的严格模式字段");
-        let fallback_idx = Modal::EXPORT_FIELDS
+        let fallback_idx = Modal::export_fields()
             .iter()
             .position(|f| *f == "允许降档回退")
             .unwrap();
-        let dir_idx = Modal::EXPORT_FIELDS
+        let dir_idx = Modal::export_fields()
             .iter()
             .position(|f| *f == "输出目录")
             .unwrap();
@@ -2430,7 +2444,7 @@ mod tests {
         let area = Rect::new(0, 0, 120, 32);
         app.songs = sample_songs(1);
         app.open_export_modal();
-        let dir_idx = Modal::EXPORT_FIELDS
+        let dir_idx = Modal::export_fields()
             .iter()
             .position(|f| *f == "输出目录")
             .unwrap();

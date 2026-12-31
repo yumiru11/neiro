@@ -11,7 +11,9 @@
 
 use crate::config::AppConfig;
 use crate::error::{Error, Result};
+use crate::i18n::Language;
 use crate::model::{AccountVipStatus, QualityAccess, Song, loose_i64, loose_str, loose_u64};
+use crate::{t, tf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::str::FromStr;
@@ -54,29 +56,41 @@ impl Quality {
         }
     }
 
-    pub const fn label(self) -> &'static str {
+    /// 按当前语言返回展示名称。
+    pub fn label(self) -> &'static str {
+        self.label_lang(crate::i18n::language())
+    }
+
+    /// 按指定语言返回展示名称。
+    pub fn label_lang(self, lang: Language) -> &'static str {
         match self {
-            Self::K128 => "128kbps 标准音质",
-            Self::K320 => "320kbps 高品质",
-            Self::Flac => "FLAC 无损",
-            Self::High => "Hi-Res 高解析",
-            Self::Super => "Super/DSD 超品质",
-            Self::ViperAtmos => "蝰蛇全景声",
-            Self::ViperTape => "蝰蛇母带",
-            Self::ViperClear => "蝰蛇超清",
+            Self::K128 => crate::t_lang_static!(lang, "quality.label.k128"),
+            Self::K320 => crate::t_lang_static!(lang, "quality.label.k320"),
+            Self::Flac => crate::t_lang_static!(lang, "quality.label.flac"),
+            Self::High => crate::t_lang_static!(lang, "quality.label.high"),
+            Self::Super => crate::t_lang_static!(lang, "quality.label.super"),
+            Self::ViperAtmos => crate::t_lang_static!(lang, "quality.label.viper_atmos"),
+            Self::ViperTape => crate::t_lang_static!(lang, "quality.label.viper_tape"),
+            Self::ViperClear => crate::t_lang_static!(lang, "quality.label.viper_clear"),
         }
     }
 
-    pub const fn short_label(self) -> &'static str {
+    /// 按当前语言返回紧凑展示名称（用于表格列宽受限的场景）。
+    pub fn short_label(self) -> &'static str {
+        self.short_label_lang(crate::i18n::language())
+    }
+
+    /// 按指定语言返回紧凑展示名称。
+    pub fn short_label_lang(self, lang: Language) -> &'static str {
         match self {
-            Self::K128 => "128",
-            Self::K320 => "320",
-            Self::Flac => "FLAC",
-            Self::High => "Hi-Res",
-            Self::Super => "SUPER",
-            Self::ViperAtmos => "全景声",
-            Self::ViperTape => "母带",
-            Self::ViperClear => "超清",
+            Self::K128 => crate::t_lang_static!(lang, "quality.short.k128"),
+            Self::K320 => crate::t_lang_static!(lang, "quality.short.k320"),
+            Self::Flac => crate::t_lang_static!(lang, "quality.short.flac"),
+            Self::High => crate::t_lang_static!(lang, "quality.short.high"),
+            Self::Super => crate::t_lang_static!(lang, "quality.short.super"),
+            Self::ViperAtmos => crate::t_lang_static!(lang, "quality.short.viper_atmos"),
+            Self::ViperTape => crate::t_lang_static!(lang, "quality.short.viper_tape"),
+            Self::ViperClear => crate::t_lang_static!(lang, "quality.short.viper_clear"),
         }
     }
 
@@ -133,8 +147,9 @@ impl FromStr for Quality {
             "viper_atmos" | "viper-atmos" | "atmos" => Ok(Self::ViperAtmos),
             "viper_tape" | "viper-tape" | "tape" => Ok(Self::ViperTape),
             "viper_clear" | "viper-clear" | "clear" => Ok(Self::ViperClear),
-            other => Err(Error::InvalidArgument(format!(
-                "不支持的音质 `{other}`。可选：best, 128, 320, flac, high, super, viper_atmos, viper_tape, viper_clear"
+            other => Err(Error::InvalidArgument(tf!(
+                "quality.invalid",
+                "value" => other
             ))),
         }
     }
@@ -418,14 +433,14 @@ pub fn parse_privilege(
             };
 
             let note = if !exists {
-                "上游未提供该音质资源".to_string()
+                t!("quality.note.unavailable")
             } else if need_vip_hint {
                 match require_vip_type {
-                    "suvip" => "预检标记超级 VIP 权益（以实际取链响应为准）".to_string(),
-                    _ => "预检标记会员/付费权益（以实际取链响应为准）".to_string(),
+                    "suvip" => t!("quality.note.suvip"),
+                    _ => t!("quality.note.vip"),
                 }
             } else {
-                "预检无额外会员标记（仍以实际取链与文件校验为准）".to_string()
+                t!("quality.note.free")
             };
 
             QualityAccess {

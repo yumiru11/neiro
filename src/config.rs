@@ -1,7 +1,9 @@
 //! 应用配置：支持 TOML 配置文件、环境变量和命令行参数覆盖。
 
 use crate::error::{Error, Result};
+use crate::i18n::Language;
 use crate::platform::Platform;
+use crate::{t, tf};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -64,9 +66,7 @@ impl std::str::FromStr for ChannelMode {
         match s.trim().to_ascii_lowercase().as_str() {
             "source" | "src" | "keep" => Ok(Self::Source),
             "stereo" | "2" | "2ch" => Ok(Self::Stereo),
-            _ => Err(format!(
-                "不支持的声道模式 {s}，可选 source（保留原声道）或 stereo/2（下混立体声）"
-            )),
+            _ => Err(tf!("config.channel_mode_invalid", "value" => s)),
         }
     }
 }
@@ -88,7 +88,7 @@ impl std::str::FromStr for NerdFontMode {
         match s.trim().to_ascii_lowercase().as_str() {
             "on" | "true" | "1" | "yes" => Ok(Self::On),
             "off" | "false" | "0" | "no" => Ok(Self::Off),
-            _ => Err(format!("nerd_font 仅支持 on 或 off，收到 {s}")),
+            _ => Err(tf!("config.nerd_font_invalid", "value" => s)),
         }
     }
 }
@@ -116,8 +116,9 @@ impl EndpointOverrides {
             "vip" => &mut self.vip,
             "cover" | "image" => &mut self.cover,
             other => {
-                return Err(Error::InvalidArgument(format!(
-                    "未知的端点名 {other}，可选 gateway/login/qr_login/user_service/lyrics/vip/cover"
+                return Err(Error::InvalidArgument(tf!(
+                    "config.endpoint_unknown",
+                    "name" => other
                 )));
             }
         };
@@ -153,11 +154,13 @@ pub struct AppConfig {
     pub retries: usize,
     pub proxy: Option<String>,
     pub nerd_font: NerdFontMode,
+    pub language: Language,
     pub endpoints: EndpointOverrides,
 }
 
 pub(crate) fn validate_endpoint(value: &str) -> Result<String> {
-    let url = url::Url::parse(value.trim()).map_err(|_| Error::Config("服务地址无效".into()))?;
+    let url =
+        url::Url::parse(value.trim()).map_err(|_| Error::Config(t!("config.endpoint_invalid")))?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host().is_none()
         || !url.username().is_empty()
@@ -165,9 +168,7 @@ pub(crate) fn validate_endpoint(value: &str) -> Result<String> {
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return Err(Error::Config(
-            "服务地址须使用 HTTP(S)，且不含凭据、查询参数或片段".into(),
-        ));
+        return Err(Error::Config(t!("config.endpoint_constraints")));
     }
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
@@ -211,6 +212,7 @@ impl Default for AppConfig {
             retries: 2,
             proxy: None,
             nerd_font: NerdFontMode::On,
+            language: Language::default(),
             endpoints: EndpointOverrides::default(),
         }
     }
@@ -246,8 +248,13 @@ impl AppConfig {
             }
             Err(e) => return Err(Error::io_path(&path, e)),
         };
-        let cfg: Self = toml::from_str(&text)
-            .map_err(|e| Error::Config(format!("解析 {} 失败：{e}", path.display())))?;
+        let cfg: Self = toml::from_str(&text).map_err(|e| {
+            Error::Config(tf!(
+                "config.parse_failed",
+                "path" => path.display(),
+                "message" => e
+            ))
+        })?;
         cfg.validate()?;
         Ok(cfg)
     }
@@ -255,27 +262,30 @@ impl AppConfig {
     pub fn validate(&self) -> Result<()> {
         let valid_bitrates = ["128k", "192k", "256k", "320k"];
         if !valid_bitrates.contains(&self.bitrate.as_str()) {
-            return Err(Error::Config(format!(
-                "bitrate 仅支持 {}，收到 {}",
-                valid_bitrates.join("/"),
-                self.bitrate
+            return Err(Error::Config(tf!(
+                "config.bitrate_invalid",
+                "allowed" => valid_bitrates.join("/"),
+                "value" => self.bitrate
             )));
         }
         if self.concurrency == 0 || self.concurrency > 8 {
-            return Err(Error::Config("concurrency 必须在 1..=8 之间".into()));
+            return Err(Error::Config(t!("config.concurrency_invalid")));
         }
         self.quality.parse::<crate::quality::QualitySelection>()?;
         if self.best_chain.is_empty() {
-            return Err(Error::Config("best_chain 至少需要一个音质".into()));
+            return Err(Error::Config(t!("config.best_chain_empty")));
         }
         let mut seen = std::collections::HashSet::new();
         for quality in &self.best_chain {
             if !seen.insert(quality.parse::<crate::quality::Quality>()?) {
-                return Err(Error::Config(format!("best_chain 包含重复音质 {quality}")));
+                return Err(Error::Config(tf!(
+                    "config.best_chain_duplicate",
+                    "value" => quality
+                )));
             }
         }
         if self.filename_template.trim().is_empty() || self.output_dir.as_os_str().is_empty() {
-            return Err(Error::Config("输出目录与文件名模板不能为空".into()));
+            return Err(Error::Config(t!("config.output_required")));
         }
         if self.retries > 3
             || [
@@ -286,9 +296,7 @@ impl AppConfig {
             .into_iter()
             .any(|seconds| !(1..=600).contains(&seconds))
         {
-            return Err(Error::Config(
-                "重试次数须为 0..=3，超时须为 1..=600 秒".into(),
-            ));
+            return Err(Error::Config(t!("config.retry_timeout_invalid")));
         }
         Ok(())
     }
@@ -298,7 +306,7 @@ impl AppConfig {
 
         self.validate()?;
         let text = toml::to_string_pretty(self)
-            .map_err(|e| Error::Config(format!("序列化配置失败：{e}")))?;
+            .map_err(|e| Error::Config(tf!("config.serialize_failed", "message" => e)))?;
         let dir = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -333,7 +341,7 @@ impl AppConfig {
         for pair in endpoint_pairs {
             let (k, v) = pair
                 .split_once('=')
-                .ok_or_else(|| Error::InvalidArgument("--endpoint 需要 SERVICE=URL 格式".into()))?;
+                .ok_or_else(|| Error::InvalidArgument(t!("config.endpoint_format")))?;
             self.endpoints.set(k, v)?;
         }
         self.validate()

@@ -135,6 +135,18 @@ neiro --platform lite ...        # 酷狗概念版
 neiro --platform standard ...    # 酷狗音乐标准版（不加 --platform 时的默认身份见配置文件，内置默认 standard）
 ```
 
+### 界面语言（简体中文 / English）
+
+CLI 帮助、输出、错误信息与 TUI 界面支持 `zh`（默认）和 `en` 两种语言。优先级为 `--lang` > `NEIRO_LANG` > 配置文件 `language` > 默认 `zh`；`--lang` 在解析帮助前生效，因此 `neiro --lang en --help` 也会直接显示英文帮助。
+
+```bash
+neiro --lang en --help                 # 英文帮助
+NEIRO_LANG=en neiro status --offline   # 环境变量切换英文
+neiro --lang zh tui                    # 显式指定中文 TUI
+```
+
+配置文件中也可固定语言：`language = "en"`（`neiro init-config` 会生成 `language = "zh"`）。`--lang` 和 `NEIRO_LANG` 接受 `zh`、`zh_CN`、`en`、`en-US` 等常见写法。歌曲名、歌手、专辑与歌词等内容数据不受界面语言影响。
+
 ### 扫码登录（可选；不登录也可尝试搜索与下载免费完整曲）
 
 ```bash
@@ -230,6 +242,7 @@ neiro --platform lite init-config --path ./my-config.toml
 | `NEIRO_SESSION_FILE` | 会话文件路径（优先级低于 `--session-file`，高于默认路径） |
 | `NEIRO_PROXY` | HTTP/SOCKS5 代理地址；显式设为空白串（`NEIRO_PROXY=""`）表示**强制直连并禁用环境代理**。`--proxy` 优先级高于 `NEIRO_PROXY`，两者显式给出时均覆盖配置文件 `proxy`；都未给且配置 `proxy` 为空时不做改动（由 reqwest 默认处理系统/环境代理） |
 | `NEIRO_NERD_FONT` | `on` / `off`（也接受 `true/false`、`1/0`、`yes/no`）；`--nerd-font` 优先级更高 |
+| `NEIRO_LANG` | 界面语言 `zh` / `en`（也接受 `zh_CN`、`en-US` 等地区写法）。优先级：`--lang` > `NEIRO_LANG` > 配置文件 `language` > 默认 `zh` |
 | `NEIRO_FFMPEG` / `NEIRO_FFPROBE` | 指定 `ffmpeg` / `ffprobe` 可执行文件路径（空白串忽略，默认从 `PATH` 查找） |
 | `NEIRO_ENDPOINT_GATEWAY` / `NEIRO_ENDPOINT_LOGIN` / `NEIRO_ENDPOINT_QR_LOGIN` / `NEIRO_ENDPOINT_USER_SERVICE` / `NEIRO_ENDPOINT_LYRICS` / `NEIRO_ENDPOINT_VIP` / `NEIRO_ENDPOINT_COVER` | 各服务基础 URL 覆盖。优先级：`--endpoint SERVICE=URL`（及配置文件 `[endpoints]`） > `NEIRO_ENDPOINT_*` 环境变量 > 内置官方默认地址。`SERVICE` 取值：`gateway`、`login`、`qr_login`、`user_service`、`lyrics`、`vip`、`cover` |
 
@@ -331,8 +344,9 @@ src/
   config.rs         # TOML 配置读写与默认值
   crypto.rs         # MD5 签名、AES 解密等协议加密原语
   downloader.rs     # 多候选下载、magic 校验、超时与取消、导出计划执行
-  error.rs          # thiserror 错误类型（含 SsaRequired / FakeLossless / Cancelled）
+  error.rs          # 错误类型（含 SsaRequired / FakeLossless / Cancelled，按语言渲染 Display）
   export.rs         # ffprobe 探测、导出计划校验、ffmpeg 转码、lofty 标签写入
+  i18n/             # 语言解析、文案目录加载与 zh/en TOML 文案（core/cli/domain/tui）
   lyric.rs          # LRC/KRC 解析解码、候选打分、[ti]/[ar] 校验
   metadata.rs       # 标签模型、封面 URL 模板展开与 WebP→PNG 规范化
   model.rs          # Song / 音质资源 / 探测结果等数据结构
@@ -341,7 +355,7 @@ src/
   quality.rs        # Quality / QualitySelection / 会员状态与权益解析
   session.rs        # 双平台会话持久化、0600/0700 权限与 Debug 脱敏
   tui/              # ratatui + crossterm TUI（app 事件循环、state 状态机、ui 渲染、worker 异步任务、term 终端守护、icons）
-tests/              # common(mock) + export_pipeline + cli_e2e + tui_render + tui_pty + snapshots
+tests/              # common(mock) + i18n + export_pipeline + cli_e2e + tui_render + tui_pty + snapshots
 ```
 
 ## 许可证

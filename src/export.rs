@@ -4,6 +4,7 @@ use crate::error::{Error, Result};
 use crate::metadata::{CoverData, TagMetadata, write_tags};
 use crate::model::{ExportOutcome, MediaProbeInfo, ResolvedLyrics, Song};
 use crate::quality::Quality;
+use crate::{t, tf};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -138,26 +139,27 @@ pub async fn probe_audio(path: &Path) -> Result<MediaProbeInfo> {
 
     let output = tokio::time::timeout(Duration::from_secs(30), cmd.output())
         .await
-        .map_err(|_| Error::Verification("ffprobe 校验超时（30s）".into()))?
+        .map_err(|_| Error::Verification(t!("domain.export.ffprobe_timeout")))?
         .map_err(|e| {
-            Error::Verification(format!(
-                "无法执行 ffprobe（请确认已安装 ffmpeg/ffprobe 或在 PATH 中）：{e}"
+            Error::Verification(tf!(
+                "domain.export.ffprobe_exec_failed",
+                "error" => e
             ))
         })?;
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Verification(format!(
-            "ffprobe 无法解析该文件（可能不是有效音频或加密文件）：{}",
-            crate::error::truncate_chars(err.trim(), 240)
+        return Err(Error::Verification(tf!(
+            "domain.export.ffprobe_parse_failed",
+            "error" => crate::error::truncate_chars(err.trim(), 240)
         )));
     }
     let val: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|e| Error::Verification(format!("ffprobe JSON 解析失败：{e}")))?;
+        .map_err(|e| Error::Verification(tf!("domain.export.ffprobe_json_failed", "error" => e)))?;
     let stream = val
         .get("streams")
         .and_then(Value::as_array)
         .and_then(|a| a.first())
-        .ok_or_else(|| Error::Verification("ffprobe 未找到音轨流（streams 为空）".into()))?;
+        .ok_or_else(|| Error::Verification(t!("domain.export.ffprobe_no_stream")))?;
     let fmt = val.get("format");
     let codec = stream
         .get("codec_name")
@@ -165,7 +167,7 @@ pub async fn probe_audio(path: &Path) -> Result<MediaProbeInfo> {
         .unwrap_or("")
         .to_ascii_lowercase();
     if codec.is_empty() {
-        return Err(Error::Verification("ffprobe 未返回 codec_name".into()));
+        return Err(Error::Verification(t!("domain.export.ffprobe_no_codec")));
     }
     let sample_rate = json_u64(stream.get("sample_rate")) as u32;
     let channels = json_u64(stream.get("channels")) as u32;
@@ -191,7 +193,11 @@ pub async fn probe_audio(path: &Path) -> Result<MediaProbeInfo> {
         "dsf" => "dsf",
         "aac" => "aac",
         "matroska" => "mka",
-        _ => return Err(Error::Verification("ffprobe 未识别受支持的音频容器".into())),
+        _ => {
+            return Err(Error::Verification(t!(
+                "domain.export.ffprobe_unknown_container"
+            )));
+        }
     }
     .to_owned();
 
@@ -215,26 +221,26 @@ pub fn build_export_plan(
     use crate::config::{ChannelMode, OutputFormat};
 
     let lossless = codec_is_lossless(&probed.codec).ok_or_else(|| {
-        Error::Verification(format!(
-            "未知编码 `{}`，无法确认是否为无损，已拒绝导出",
-            probed.codec
+        Error::Verification(tf!(
+            "domain.export.unknown_codec",
+            "codec" => probed.codec
         ))
     })?;
 
     // 1. 无损音质请求却拿到有损编码 -> 静默降级
     if requested_q.expects_lossless_hint() && !lossless {
-        return Err(Error::QualityDowngrade(format!(
-            "请求音质 `{}` 应为无损，但下载文件实际编码为 {}（有损），疑似上游静默降级，已拒绝冒充无损导出",
-            requested_q.as_param(),
-            probed.codec
+        return Err(Error::QualityDowngrade(tf!(
+            "domain.export.lossless_expected_but_lossy",
+            "requested" => requested_q.as_param(),
+            "codec" => probed.codec
         )));
     }
 
     // 2. 目标为 FLAC 时，源必须是无损（任何有损 -> FLAC 都拒绝）
     if cfg.format == OutputFormat::Flac && !lossless {
-        return Err(Error::FakeLossless(format!(
-            "源文件编码为 {}（有损），目标格式要求 FLAC。禁止有损转 FLAC；请改用 --format mp3 或选择无损音质",
-            probed.codec
+        return Err(Error::FakeLossless(tf!(
+            "domain.export.lossy_to_flac_rejected",
+            "codec" => probed.codec
         )));
     }
 
@@ -244,14 +250,16 @@ pub fn build_export_plan(
         && probed.bitrate > 0
         && probed.bitrate < 200_000
     {
-        return Err(Error::QualityDowngrade(format!(
-            "请求 320kbps MP3，但 ffprobe 实测码率约 {}kbps，疑似降级到 128kbps 资源",
-            probed.bitrate / 1000
+        return Err(Error::QualityDowngrade(tf!(
+            "domain.export.mp3_bitrate_downgrade",
+            "kbps" => probed.bitrate / 1000
         )));
     }
 
     if cfg.strict && song.duration_ms == 0 {
-        return Err(Error::Verification("严格模式需要已知曲目时长".into()));
+        return Err(Error::Verification(t!(
+            "domain.export.strict_requires_duration"
+        )));
     }
 
     // 有参考时长时拒绝明显过短或无法探测时长的文件。
@@ -261,9 +269,10 @@ pub fn build_export_plan(
             || probed.duration_secs <= 0.0
             || probed.duration_secs + 2.0 < expected_s * 0.80
         {
-            return Err(Error::Verification(format!(
-                "文件实测时长 {:.1}s 远短于曲目预期 {:.1}s，疑似试听片段/残缺音频，已拒绝导出",
-                probed.duration_secs, expected_s
+            return Err(Error::Verification(tf!(
+                "domain.export.duration_too_short",
+                "actual" => format!("{:.1}", probed.duration_secs),
+                "expected" => format!("{:.1}", expected_s)
             )));
         }
     }
@@ -271,9 +280,7 @@ pub fn build_export_plan(
     let need_downmix = cfg.channels == ChannelMode::Stereo && probed.channels > 2;
     let mut warnings = Vec::new();
     if cfg.format == OutputFormat::Mp3 && probed.channels > 2 && !need_downmix {
-        return Err(Error::Transcode(
-            "MP3 不能保留多于两个声道，请选择 --channels 2 或其它导出格式".into(),
-        ));
+        return Err(Error::Transcode(t!("domain.export.mp3_too_many_channels")));
     }
 
     let need_transcode = match cfg.format {
@@ -283,12 +290,12 @@ pub fn build_export_plan(
                 false
             } else {
                 if !lossless {
-                    warnings.push(format!(
-                        "源编码为 {}，本次导出会重新编码为 MP3",
-                        probed.codec
+                    warnings.push(tf!(
+                        "domain.export.reencode_to_mp3",
+                        "codec" => probed.codec
                     ));
                 } else if probed.container == "flac" {
-                    warnings.push("源为无损 FLAC，已按设置转码为 MP3（有损压缩）".into());
+                    warnings.push(t!("domain.export.flac_to_mp3"));
                 }
                 true
             }
@@ -296,24 +303,25 @@ pub fn build_export_plan(
         OutputFormat::Flac => {
             // 上面已保证 lossless == true
             if need_downmix {
-                warnings.push(format!(
-                    "将 {} 声道下混为立体声后编码为 FLAC",
-                    probed.channels
+                warnings.push(tf!(
+                    "domain.export.downmix_to_flac",
+                    "channels" => probed.channels
                 ));
                 true
             } else if probed.codec == "flac" && probed.container == "flac" {
                 false
             } else {
-                warnings.push(format!(
-                    "将 {}（{} 容器）解码为 PCM 并编码为 FLAC，转换可能改变采样参数",
-                    probed.codec, probed.container
+                warnings.push(tf!(
+                    "domain.export.decode_to_flac",
+                    "codec" => probed.codec,
+                    "container" => probed.container
                 ));
                 true
             }
         }
         OutputFormat::Source => {
             if need_downmix {
-                warnings.push("format=source 保持原始编码不变，忽略声道下混设置".into());
+                warnings.push(t!("domain.export.source_ignores_downmix"));
             }
             false
         }
@@ -326,9 +334,9 @@ pub fn build_export_plan(
 
     if lossless && matches!(cfg.format, OutputFormat::Mp3) && need_transcode {
         // 上面已经加入 FLAC->MP3 提示（若有），补充比特率说明
-        warnings.push(format!(
-            "MP3 目标编码参数：libmp3lame -b:a {}（标签 AUDIO_QUALITY 如实标注 MP3 编码，不冒充无损）",
-            cfg.bitrate
+        warnings.push(tf!(
+            "domain.export.mp3_encode_params",
+            "bitrate" => cfg.bitrate
         ));
     }
 
@@ -341,15 +349,21 @@ pub fn build_export_plan(
 }
 
 fn describe_actual_quality(p: &MediaProbeInfo) -> String {
+    // 写入 AUDIO_QUALITY 标签与导出结果的标签固定使用规范文案，不随界面语言变化。
+    let lang = crate::i18n::Language::Zh;
     let lossless = codec_is_lossless(&p.codec).unwrap_or(false);
     let br = if p.bitrate >= 1_000_000 {
         format!("{:.1}Mbps", p.bitrate as f64 / 1_000_000.0)
     } else if p.bitrate >= 1_000 {
         format!("{}kbps", p.bitrate / 1000)
     } else {
-        "未知码率".to_string()
+        crate::i18n::tr_lang_static(lang, "domain.export.unknown_bitrate").to_owned()
     };
-    let kind = if lossless { "无损" } else { "有损" };
+    let kind = if lossless {
+        crate::i18n::tr_lang_static(lang, "domain.export.kind_lossless")
+    } else {
+        crate::i18n::tr_lang_static(lang, "domain.export.kind_lossy")
+    };
     format!(
         "{} {} / {} / {}Hz / {}ch ({})",
         p.codec.to_ascii_uppercase(),
@@ -410,7 +424,9 @@ pub async fn transcode_file(
             cmd.arg("-c:a").arg("flac");
         }
         OutputFormat::Source => {
-            return Err(Error::Transcode("Source 模式不应调用 ffmpeg 转码".into()));
+            return Err(Error::Transcode(t!(
+                "domain.export.source_transcode_unexpected"
+            )));
         }
     }
     cmd.arg(dst)
@@ -419,7 +435,7 @@ pub async fn transcode_file(
 
     let child = cmd
         .spawn()
-        .map_err(|e| Error::Transcode(format!("无法启动 ffmpeg（请确认已安装 ffmpeg）：{e}")))?;
+        .map_err(|e| Error::Transcode(tf!("domain.export.ffmpeg_spawn_failed", "error" => e)))?;
 
     let wait_fut = child.wait_with_output();
     tokio::pin!(wait_fut);
@@ -428,23 +444,25 @@ pub async fn transcode_file(
             return Err(Error::Cancelled);
         }
         res = tokio::time::timeout(Duration::from_secs(15 * 60), &mut wait_fut) => {
-            res.map_err(|_| Error::Transcode("ffmpeg 转码超时（15 分钟）".into()))?
-                .map_err(|e| Error::Transcode(format!("等待 ffmpeg 结束失败：{e}")))?
+            res.map_err(|_| Error::Transcode(t!("domain.export.ffmpeg_timeout")))?
+                .map_err(|e| Error::Transcode(tf!("domain.export.ffmpeg_wait_failed", "error" => e)))?
         }
     };
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Transcode(format!(
-            "ffmpeg 退出码 {:?}：{}",
-            output.status.code(),
-            crate::error::truncate_chars(stderr.trim(), 500)
+        return Err(Error::Transcode(tf!(
+            "domain.export.ffmpeg_exit",
+            "code" => format!("{:?}", output.status.code()),
+            "stderr" => crate::error::truncate_chars(stderr.trim(), 500)
         )));
     }
     let meta = tokio::fs::metadata(dst)
         .await
         .map_err(|e| Error::io_path(dst, e))?;
     if meta.len() < 1024 {
-        return Err(Error::Transcode("ffmpeg 输出文件异常过小".into()));
+        return Err(Error::Transcode(t!(
+            "domain.export.ffmpeg_output_too_small"
+        )));
     }
     Ok(())
 }
@@ -507,19 +525,19 @@ pub fn build_target_path(
         .unwrap_or_else(|| "00".to_string());
     let hash_short: String = song.hash.chars().take(8).collect();
     let artist = if song.artist.trim().is_empty() {
-        "未知歌手"
+        t!("domain.export.unknown_artist")
     } else {
-        song.artist.trim()
+        song.artist.trim().to_string()
     };
     let album = if song.album.trim().is_empty() {
-        "未知专辑"
+        t!("domain.export.unknown_album")
     } else {
-        song.album.trim()
+        song.album.trim().to_string()
     };
 
     let values = [
-        ("artist", artist),
-        ("album", album),
+        ("artist", artist.as_str()),
+        ("album", album.as_str()),
         ("title", song.title.as_str()),
         ("track", &track_str),
         ("quality", quality_tag),
@@ -568,7 +586,7 @@ pub fn build_target_path(
     }
     available_targets(&target, &song.hash)
         .find(|path| !target_exists(path))
-        .ok_or_else(|| Error::Verification("可用的导出文件名已用完".into()))
+        .ok_or_else(|| Error::Verification(t!("domain.export.no_available_filename")))
 }
 
 fn target_exists(path: &Path) -> bool {
@@ -657,13 +675,15 @@ pub(crate) async fn finalize_export(
             result = probe_audio(file.path()) => result?,
         };
         if probe.container != plan.target_ext || probe.codec != plan.target_ext {
-            return Err(Error::Verification(format!(
-                "转码结果与目标格式 {} 不一致",
-                plan.target_ext
+            return Err(Error::Verification(tf!(
+                "domain.export.transcode_mismatch",
+                "expected" => plan.target_ext
             )));
         }
         if plan.channels_downmix && probe.channels != 2 {
-            return Err(Error::Verification("转码结果不是立体声".into()));
+            return Err(Error::Verification(t!(
+                "domain.export.transcode_not_stereo"
+            )));
         }
         (file.path().to_owned(), probe)
     } else {
@@ -720,11 +740,11 @@ pub(crate) async fn finalize_export(
                     // 写入中途失败可能已改动 staged，回滚为未写标签的原始副本，保证音频帧无损
                     std::fs::copy(&prepared, staged.path())
                         .map_err(|copy_err| Error::io_path(staged.path(), copy_err))?;
-                    warnings.push(format!("未写入标签，已保留原音频：{e}"));
+                    warnings.push(tf!("domain.export.tags_write_failed", "error" => e));
                 }
             }
         } else if lyric_text.is_some() || cover_tag.is_some() {
-            warnings.push(format!("当前不支持为 .{} 写入内嵌标签", plan.target_ext));
+            warnings.push(tf!("domain.export.embedded_tags_unsupported", "ext" => plan.target_ext));
         }
 
         // Same-directory exports cooperate when choosing a shared sidecar basename.
@@ -762,7 +782,8 @@ pub(crate) async fn finalize_export(
                     Err(e) => return Err(Error::io_path(&path, e.error)),
                 }
             }
-            committed.ok_or_else(|| Error::Verification("可用的导出文件名已用完".into()))?
+            committed
+                .ok_or_else(|| Error::Verification(t!("domain.export.no_available_filename")))?
         };
 
         let mut lrc_path = None;
@@ -771,7 +792,9 @@ pub(crate) async fn finalize_export(
             match write_sidecar(&path, bytes, cfg.overwrite) {
                 Ok(()) => Some(path),
                 Err(e) => {
-                    warnings.push(format!("未写入 .{ext} 附件：{e}"));
+                    warnings.push(
+                        tf!("domain.export.sidecar_write_failed", "ext" => ext, "error" => e),
+                    );
                     None
                 }
             }
@@ -792,9 +815,11 @@ pub(crate) async fn finalize_export(
                     Ok(bytes) => {
                         save("krc", &bytes);
                     }
-                    Err(e) => warnings.push(format!("未写入 .krc 附件：{e}")),
+                    Err(e) => warnings.push(
+                        tf!("domain.export.sidecar_write_failed", "ext" => "krc", "error" => e),
+                    ),
                 },
-                None => warnings.push("未取得通过校验的 KRC 歌词".into()),
+                None => warnings.push(t!("domain.export.krc_not_verified")),
             }
         }
         if cfg.overwrite {
@@ -814,7 +839,7 @@ pub(crate) async fn finalize_export(
                 ),
             ] {
                 if !generated && final_path.with_extension(ext).exists() {
-                    warnings.push(format!("已有同名 .{ext} 附件保留，请确认与新音频匹配"));
+                    warnings.push(tf!("domain.export.existing_sidecar_kept", "ext" => ext));
                 }
             }
         }
@@ -837,7 +862,7 @@ pub(crate) async fn finalize_export(
         })
     })
     .await
-    .map_err(|e| Error::Verification(format!("导出收尾任务异常：{e}")))?
+    .map_err(|e| Error::Verification(tf!("domain.export.finalize_task_failed", "error" => e)))?
 }
 
 #[cfg(test)]

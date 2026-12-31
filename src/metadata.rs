@@ -9,6 +9,7 @@
 use crate::api::KugouClient;
 use crate::error::{Error, Result};
 use crate::model::Song;
+use crate::{t, tf};
 use image::ImageFormat;
 use lofty::TextEncoding;
 use lofty::config::WriteOptions;
@@ -60,19 +61,21 @@ impl CoverData {
 /// 校验图片内容并归一化为 JPEG/PNG（WebP 等转为 PNG 以便所有标签器/播放器识别）。
 pub fn validate_cover(raw: &[u8]) -> Result<CoverData> {
     if raw.len() > 12 * 1024 * 1024 {
-        return Err(Error::Tag("封面超过 12 MiB".into()));
+        return Err(Error::Tag(t!("domain.metadata.cover_too_large")));
     }
     let reader = || {
         image::ImageReader::new(Cursor::new(raw))
             .with_guessed_format()
-            .map_err(|e| Error::Tag(format!("无法识别封面格式：{e}")))
+            .map_err(|e| Error::Tag(tf!("domain.metadata.cover_format_unrecognized", "error" => e)))
     };
     let format = reader()?.format();
-    let (width, height) = reader()?
-        .into_dimensions()
-        .map_err(|e| Error::Tag(format!("无法读取封面尺寸：{e}")))?;
+    let (width, height) = reader()?.into_dimensions().map_err(|e| {
+        Error::Tag(tf!("domain.metadata.cover_dimensions_unreadable", "error" => e))
+    })?;
     if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 4_000_000 {
-        return Err(Error::Tag(format!("封面尺寸不受支持：{width}×{height}")));
+        return Err(Error::Tag(
+            tf!("domain.metadata.cover_dimensions_unsupported", "width" => width, "height" => height),
+        ));
     }
     let mut decoder = reader()?;
     let mut limits = image::Limits::default();
@@ -82,7 +85,7 @@ pub fn validate_cover(raw: &[u8]) -> Result<CoverData> {
     decoder.limits(limits);
     let decoded = decoder
         .decode()
-        .map_err(|e| Error::Tag(format!("封面解码失败：{e}")))?;
+        .map_err(|e| Error::Tag(tf!("domain.metadata.cover_decode_failed", "error" => e)))?;
     let (bytes, mime) = match format {
         Some(ImageFormat::Jpeg) => (raw.to_vec(), "image/jpeg"),
         Some(ImageFormat::Png) => (raw.to_vec(), "image/png"),
@@ -90,7 +93,9 @@ pub fn validate_cover(raw: &[u8]) -> Result<CoverData> {
             let mut output = Cursor::new(Vec::new());
             decoded
                 .write_to(&mut output, ImageFormat::Png)
-                .map_err(|e| Error::Tag(format!("封面转 PNG 失败：{e}")))?;
+                .map_err(|e| {
+                    Error::Tag(tf!("domain.metadata.cover_png_convert_failed", "error" => e))
+                })?;
             (output.into_inner(), "image/png")
         }
     };
@@ -170,11 +175,11 @@ pub async fn fetch_cover_best(client: &KugouClient, song: &Song) -> Result<Cover
             match tokio::task::spawn_blocking(move || validate_cover(&bytes)).await {
                 Ok(Ok(cover)) => return Ok(cover),
                 Ok(Err(e)) => last_error = Some(e),
-                Err(_) => return Err(Error::Tag("封面解码任务异常".into())),
+                Err(_) => return Err(Error::Tag(t!("domain.metadata.cover_task_failed"))),
             }
         }
     }
-    Err(last_error.unwrap_or_else(|| Error::Tag("没有可用的封面 URL".into())))
+    Err(last_error.unwrap_or_else(|| Error::Tag(t!("domain.metadata.no_cover_url"))))
 }
 
 #[derive(Debug, Clone)]
@@ -224,12 +229,13 @@ pub fn write_tags(
 ) -> Result<()> {
     let ext = ext.to_ascii_lowercase();
     if !matches!(ext.as_str(), "mp3" | "flac" | "ogg" | "m4a") {
-        return Err(Error::Tag(format!(
-            "容器格式 `.{ext}` 暂不支持内嵌标签（音频已保留，可使用同名 .lrc 外挂歌词）"
+        return Err(Error::Tag(tf!(
+            "domain.metadata.container_unsupported",
+            "ext" => ext
         )));
     }
-    let tagged =
-        lofty::read_from_path(path).map_err(|e| Error::Tag(format!("读取原有标签失败：{e}")))?;
+    let tagged = lofty::read_from_path(path)
+        .map_err(|e| Error::Tag(tf!("domain.metadata.read_tags_failed", "error" => e)))?;
     let lyric = lyric.filter(|s| !s.trim().is_empty());
     let year = meta
         .year
@@ -296,7 +302,9 @@ pub fn write_tags(
                 tag.insert_picture(c.to_lofty_picture());
             }
             tag.save_to_path(path, WriteOptions::new().use_id3v23(true))
-                .map_err(|e| Error::Tag(format!("写入 MP3 ID3v2.3 标签失败：{e}")))?;
+                .map_err(|e| {
+                    Error::Tag(tf!("domain.metadata.write_mp3_tags_failed", "error" => e))
+                })?;
         }
         "flac" | "ogg" => {
             let mut vc = tagged
@@ -330,11 +338,13 @@ pub fn write_tags(
             }
             if let Some(c) = cover {
                 vc.remove_picture_type(PictureType::CoverFront);
-                vc.insert_picture(c.to_lofty_picture(), None)
-                    .map_err(|e| Error::Tag(format!("封面写入 Vorbis Picture block 失败：{e}")))?;
+                vc.insert_picture(c.to_lofty_picture(), None).map_err(|e| {
+                    Error::Tag(tf!("domain.metadata.vorbis_picture_failed", "error" => e))
+                })?;
             }
-            vc.save_to_path(path, WriteOptions::new())
-                .map_err(|e| Error::Tag(format!("写入 Vorbis Comment 标签失败：{e}")))?;
+            vc.save_to_path(path, WriteOptions::new()).map_err(|e| {
+                Error::Tag(tf!("domain.metadata.write_vorbis_tags_failed", "error" => e))
+            })?;
         }
         "m4a" => {
             let mut ilst = tagged
@@ -384,8 +394,9 @@ pub fn write_tags(
                 ilst.remove_pictures();
                 ilst.insert_picture(c.to_lofty_picture());
             }
-            ilst.save_to_path(path, WriteOptions::new())
-                .map_err(|e| Error::Tag(format!("写入 M4A 标签失败：{e}")))?;
+            ilst.save_to_path(path, WriteOptions::new()).map_err(|e| {
+                Error::Tag(tf!("domain.metadata.write_m4a_tags_failed", "error" => e))
+            })?;
         }
         _ => unreachable!("unsupported extension checked above"),
     }

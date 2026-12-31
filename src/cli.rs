@@ -4,13 +4,16 @@ use crate::api::{KugouClient, QrEvent};
 use crate::config::{AppConfig, ChannelMode, NerdFontMode, OutputFormat, default_session_path};
 use crate::downloader::{DownloadEvent, JobOverrides, download_one, summary_from_results};
 use crate::error::{Error, Result};
+use crate::i18n::{self, Language, has_key, resolve_language, tr_lang, tr_lang_static};
 use crate::model::QualityAccess;
 use crate::platform::Platform;
 use crate::qr::{render_qr_ansi, render_qr_plain, save_qr_png};
 use crate::quality::QualitySelection;
 use crate::session::SessionStore;
-use clap::{Args, Parser, Subcommand};
+use crate::{t, tf};
+use clap::{Args, Command as ClapCommand, CommandFactory, FromArgMatches, Parser, Subcommand};
 use futures_util::StreamExt;
+use std::ffi::OsString;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -18,24 +21,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Parser)]
-#[command(
-    name = "neiro",
-    version,
-    about = "酷狗音乐 / 酷狗概念版 CLI + TUI 音质下载导出工具（扫码登录、歌词/封面/标签、MP3/FLAC 导出）",
-    long_about = "neiro 是一个纯 Rust 实现的酷狗协议客户端与终端工作站。\n\n\
-        功能：可选扫码登录（标准版/概念版会话隔离）、关键词搜索、音质与权益预检、\n\
-        选择音质下载并导出 MP3 / FLAC / 源格式、内嵌歌词/封面/曲目信息并双写同名 .lrc。\n\n\
-        合规边界：仅下载当前账号本身有权限的完整曲目；不破解 DRM、不绕过 VIP、\n\
-        不拼接试听片段、不把有损音频转成假 FLAC、不伪造滑块/风控指纹。\n\n\
-        无子命令且在交互式终端中运行时，默认进入 TUI（也可显式执行 `neiro tui`）。",
-    after_help = "示例：\n  \
-        neiro --platform lite tui\n  \
-        neiro --platform lite login\n  \
-        neiro --platform lite search 周杰伦 晴天 -n 5\n  \
-        neiro --platform lite download 周杰伦 晴天 --index 1 --quality 320 --format mp3\n  \
-        neiro --platform lite download 周杰伦 晴天 --quality flac --format flac --fallback\n  \
-        neiro --platform lite privilege 周杰伦 晴天"
-)]
+#[command(name = "neiro", version)]
 pub struct Cli {
     #[command(flatten)]
     pub global: GlobalArgs,
@@ -44,10 +30,114 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
+/// 按指定语言构建 clap 命令树，覆盖派生属性中的默认中文帮助文案。
+pub fn localized_command(lang: Language) -> ClapCommand {
+    localize_command(Cli::command(), lang)
+}
+
+fn localize_command(cmd: ClapCommand, lang: Language) -> ClapCommand {
+    let mut cmd = cmd;
+    if cmd.get_name() == "neiro" {
+        if has_key(lang, "cli.about") {
+            cmd = cmd
+                .about(tr_lang_static(lang, "cli.about"))
+                .long_about(None::<&'static str>);
+        }
+        if has_key(lang, "cli.long_about") {
+            cmd = cmd.long_about(tr_lang_static(lang, "cli.long_about"));
+        }
+        if has_key(lang, "cli.after_help") {
+            cmd = cmd.after_help(tr_lang_static(lang, "cli.after_help"));
+        }
+    }
+    let cmd_name = cmd.get_name().to_owned();
+    cmd = cmd.mut_args(|arg| {
+        let id = arg.get_id().as_str().to_owned();
+        let scoped = format!("cli.cmd.{cmd_name}.arg.{id}");
+        let shared = format!("cli.arg.{id}");
+        if has_key(lang, &scoped) {
+            arg.help(tr_lang(lang, &scoped))
+                .long_help(None::<&'static str>)
+        } else if has_key(lang, &shared) {
+            arg.help(tr_lang(lang, &shared))
+                .long_help(None::<&'static str>)
+        } else {
+            arg
+        }
+    });
+    cmd = cmd.mut_subcommands(|sub| {
+        let key = format!("cli.cmd.{}", sub.get_name());
+        if has_key(lang, &key) {
+            sub.about(tr_lang(lang, &key))
+                .long_about(None::<&'static str>)
+        } else {
+            sub
+        }
+    });
+    cmd.mut_subcommands(|sub| localize_command(sub, lang))
+}
+
+fn read_config_language(path: Option<&std::path::Path>) -> Option<Language> {
+    let path = path
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(crate::config::default_config_path);
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: toml::Value = toml::from_str(&text).ok()?;
+    value.get("language")?.as_str()?.parse().ok()
+}
+
+/// 在 clap 解析前从原始 argv 预扫描语言与 `--config` 路径，使 `--help` 也按目标语言输出。
+pub fn init_language() -> std::result::Result<Language, String> {
+    let args: Vec<OsString> = std::env::args_os().collect();
+    let mut cli_lang = None;
+    let mut config_path: Option<std::path::PathBuf> = None;
+    let mut iter = args
+        .iter()
+        .skip(1)
+        .map(|s| s.to_string_lossy().into_owned());
+    let mut after_separator = false;
+    while let Some(arg) = iter.next() {
+        if after_separator {
+            break;
+        }
+        if arg == "--" {
+            after_separator = true;
+        } else if let Some(val) = arg
+            .strip_prefix("--lang=")
+            .or_else(|| arg.strip_prefix("--language="))
+        {
+            cli_lang = Some(val.parse().map_err(|e: String| e)?);
+        } else if arg == "--lang" || arg == "--language" {
+            if let Some(val) = iter.next() {
+                cli_lang = Some(val.parse().map_err(|e: String| e)?);
+            }
+        } else if let Some(val) = arg.strip_prefix("--config=") {
+            config_path = Some(std::path::PathBuf::from(val));
+        } else if arg == "--config"
+            && let Some(val) = iter.next()
+        {
+            config_path = Some(std::path::PathBuf::from(val));
+        }
+    }
+    let lang = resolve_language(cli_lang, read_config_language(config_path.as_deref()))?;
+    let _ = i18n::set_language(lang);
+    Ok(lang)
+}
+
+/// 按已确定的语言解析命令行参数。
+pub fn parse_localized(lang: Language) -> Cli {
+    let matches = localized_command(lang).get_matches();
+    Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit())
+}
+
 #[derive(Debug, Args, Clone, Default)]
 pub struct GlobalArgs {
+    /// 界面语言：zh（简体中文）或 en（English）；也可用 NEIRO_LANG 环境变量。
+    #[arg(long = "lang", alias = "language", global = true)]
+    pub language: Option<Language>,
+
     /// 客户端平台身份：standard（酷狗音乐）或 lite（酷狗概念版）。两者 token 不通用。
-    #[arg(long, value_enum, global = true)]
+    #[arg(long, value_enum, hide_possible_values = true, global = true)]
     pub platform: Option<Platform>,
 
     /// 配置文件路径（TOML，默认 ~/.config/neiro/config.toml）
@@ -78,7 +168,7 @@ pub struct DownloadFlags {
     pub quality: Option<String>,
 
     /// 输出容器/格式：mp3（默认，MP3 源直出不转码）、flac（仅接受无损源）、source（保持源容器）
-    #[arg(short = 'f', long, value_enum)]
+    #[arg(short = 'f', long, value_enum, hide_possible_values = true)]
     pub format: Option<OutputFormat>,
 
     /// 转码 MP3 时的比特率（仅源非 MP3 或需下混时发生转码）
@@ -194,7 +284,7 @@ impl DownloadFlags {
         }
         if let Some(c) = self.concurrency {
             if !(1..=8).contains(&c) {
-                return Err(Error::InvalidArgument("并发数必须在 1..=8 之间".into()));
+                return Err(Error::InvalidArgument(t!("config.concurrency_invalid")));
             }
             cfg.concurrency = c;
         }
@@ -369,13 +459,16 @@ pub async fn run_cli(cli: Cli) -> Result<i32> {
             cfg.platform = platform;
         }
         cfg.save(&target, *force)?;
-        println!("已写入配置文件：{}", target.display());
+        println!(
+            "{}",
+            tf!("cli.out.config_written", "path" => target.display())
+        );
         return Ok(0);
     }
 
     if cli.command.is_none() && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
     {
-        println!("当前非交互式终端，未启动 TUI。使用 neiro --help 查看子命令。");
+        println!("{}", t!("cli.out.non_interactive"));
         return Ok(1);
     }
 
@@ -392,16 +485,16 @@ pub async fn run_cli(cli: Cli) -> Result<i32> {
         let cleared = session.clear_platform(platform)?;
         if let Some(bak) = backup {
             println!(
-                "会话文件已损坏，原文件已备份到 {}，并重建了干净会话。",
-                bak.display()
+                "{}",
+                tf!("cli.out.session_quarantined", "path" => bak.display())
             );
         }
         println!(
             "{}",
             if cleared {
-                "已退出当前平台登录。"
+                t!("cli.out.logout_done")
             } else {
-                "当前平台本来就没有登录凭证。"
+                t!("cli.out.logout_none")
             }
         );
         return Ok(0);
@@ -483,18 +576,19 @@ pub async fn run_cli(cli: Cli) -> Result<i32> {
                 Ok(m) => (Some(m), None),
                 Err(e @ Error::SsaRequired(_)) => return Err(e),
                 Err(e) => {
-                    eprintln!("提示：会员状态查询失败，预检按会员状态未知处理：{e}");
+                    eprintln!("{}", tf!("cli.out.vip_query_warning", "message" => e));
                     (None, Some(e.to_string()))
                 }
             };
             let access = client.privilege(&song, membership.as_ref()).await?;
             if json {
                 let out = serde_json::json!({
-                    "song": song,
-                    "membership": membership.as_ref().map(|m| m.label()),
-                    "membership_error": membership_error,
-                    "qualities": access,
-                });
+                        "song": song,
+                        // JSON 为机器可读输出，固定使用规范中文标签，不随界面语言变化
+                "membership": membership.as_ref().map(|m| m.label_lang(Language::Zh)),
+                        "membership_error": membership_error,
+                        "qualities": access,
+                    });
                 println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
             } else {
                 print_privilege(
@@ -538,24 +632,28 @@ async fn cmd_login(
     force: bool,
 ) -> Result<()> {
     if timeout_secs == 0 {
-        return Err(Error::InvalidArgument(
-            "login --timeout 必须大于 0 秒".into(),
-        ));
+        return Err(Error::InvalidArgument(t!("cli.out.login_timeout_invalid")));
     }
     let existing = client.session.snapshot(client.platform())?;
     if existing.is_logged_in() && !force {
         println!(
-            "当前平台（{}）已登录 userid={}。如需换号请加 --force。",
-            client.platform().app_name(),
-            existing.userid
+            "{}",
+            tf!(
+                "cli.out.already_logged_in",
+                "platform" => client.platform().app_name(),
+                "userid" => existing.userid
+            )
         );
         return Ok(());
     }
     println!(
-        "平台：{}（appid={}）\n请使用对应的「{}」扫码（标准版与概念版 token 不互通）。",
-        client.platform().app_name(),
-        client.platform().appid(),
-        client.platform().app_name()
+        "{}",
+        tf!(
+            "cli.out.login_platform",
+            "platform" => client.platform().app_name(),
+            "appid" => client.platform().appid(),
+            "app_name" => client.platform().app_name()
+        )
     );
     let qr_png_owned = qr_png.map(PathBuf::from);
     let timeout = Duration::from_secs(timeout_secs);
@@ -563,7 +661,7 @@ async fn cmd_login(
     let sess = client
         .login_qr(timeout, move |ev| match ev {
             QrEvent::Created { url, .. } => {
-                println!("扫码链接：{url}");
+                println!("{}", tf!("cli.out.qr_url", "url" => url));
                 let rendered = if stdout_is_tty {
                     render_qr_ansi(&url)
                 } else {
@@ -571,32 +669,37 @@ async fn cmd_login(
                 };
                 match rendered {
                     Ok(blocks) => println!("\n{blocks}"),
-                    Err(e) => eprintln!("终端二维码渲染失败：{e}"),
+                    Err(e) => eprintln!("{}", tf!("cli.out.qr_render_failed", "message" => e)),
                 }
                 if let Some(p) = qr_png_owned.as_deref() {
                     match save_qr_png(&url, p) {
-                        Ok(()) => println!("二维码 PNG 已保存到：{}", p.display()),
-                        Err(e) => eprintln!("未保存二维码 PNG：{e}"),
+                        Ok(()) => {
+                            println!("{}", tf!("cli.out.qr_png_saved", "path" => p.display()))
+                        }
+                        Err(e) => eprintln!("{}", tf!("cli.out.qr_png_failed", "message" => e)),
                     }
                 }
             }
             QrEvent::Status { message, .. } => {
-                println!("状态：{message}");
+                println!("{}", tf!("cli.out.qr_status", "message" => message));
             }
             QrEvent::PollWarning(w) => {
-                eprintln!("提示：{w}");
+                eprintln!("{}", tf!("cli.out.hint", "message" => w));
             }
         })
         .await?;
     println!(
-        "登录成功并已安全保存到 {}（权限 0600）：\n  平台：{}\n  userid：{}",
-        client.session.path().display(),
-        client.platform().app_name(),
-        sess.userid
+        "{}",
+        tf!(
+            "cli.out.login_success",
+            "path" => client.session.path().display(),
+            "platform" => client.platform().app_name(),
+            "userid" => sess.userid
+        )
     );
     match client.union_vip().await {
-        Ok(m) => println!("  会员状态：{}", m.label()),
-        Err(e) => eprintln!("会话已保存，会员状态查询失败：{e}"),
+        Ok(m) => println!("{}", tf!("cli.out.vip_status", "label" => m.label())),
+        Err(e) => eprintln!("{}", tf!("cli.out.vip_query_failed", "message" => e)),
     }
     Ok(())
 }
@@ -612,8 +715,8 @@ async fn cmd_status(client: Option<&KugouClient>, ctx: &CliContext, json: bool) 
             Err(e) => {
                 if !json && matches!(e, Error::AuthExpired(_)) {
                     eprintln!(
-                        "提示：登录凭证可能已失效，可执行 neiro --platform {} login --force 重新扫码。",
-                        ctx.platform.as_str()
+                        "{}",
+                        tf!("cli.out.auth_hint", "platform" => ctx.platform.as_str())
                     );
                 }
                 (None, Some(e.to_string()))
@@ -630,44 +733,46 @@ async fn cmd_status(client: Option<&KugouClient>, ctx: &CliContext, json: bool) 
             "userid": userid,
             "dfid_ready": dfid_ready,
             "nickname": sess.and_then(|s| s.nickname),
-            "membership": membership.as_ref().map(|m| m.label()),
+            // JSON 为机器可读输出，固定使用规范中文标签，不随界面语言变化
+            "membership": membership.as_ref().map(|m| m.label_lang(Language::Zh)),
             "membership_error": membership_error,
         });
         println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
         return Ok(0);
     }
     println!(
-        "平台身份     : {}（appid={}）",
-        ctx.platform.app_name(),
-        ctx.platform.appid()
+        "{}",
+        tf!(
+            "cli.out.status_platform",
+            "platform" => ctx.platform.app_name(),
+            "appid" => ctx.platform.appid()
+        )
     );
     println!(
-        "会话文件     : {}（0600，按平台隔离）",
-        ctx.session_path.display()
+        "{}",
+        tf!("cli.out.status_session", "path" => ctx.session_path.display())
     );
     println!(
-        "登录状态     : {}",
-        if logged_in {
-            "已登录"
-        } else {
-            "未登录（可匿名搜索/下载免费资源）"
-        }
+        "{}",
+        tf!(
+            "cli.out.status_login",
+            "state" => if logged_in { t!("cli.out.login_yes") } else { t!("cli.out.login_no") }
+        )
     );
     if logged_in {
         println!("userid       : {userid}");
     }
     println!(
-        "设备 dfid    : {}",
-        if !dfid_ready {
-            "未注册（匿名请求以 '-' 发送）"
-        } else {
-            "已获取并持久化"
-        }
+        "{}",
+        tf!(
+            "cli.out.status_dfid",
+            "state" => if dfid_ready { t!("cli.out.dfid_ready") } else { t!("cli.out.dfid_unregistered") }
+        )
     );
     if let Some(m) = &membership {
-        println!("会员状态     : {}", m.label());
+        println!("{}", tf!("cli.out.status_vip", "label" => m.label()));
     } else if let Some(err) = &membership_error {
-        println!("会员状态     : 查询失败（{err}）");
+        println!("{}", tf!("cli.out.status_vip_error", "message" => err));
     }
     Ok(0)
 }
@@ -687,13 +792,13 @@ async fn resolve_one_by_query_or_hash(
         return Ok(song);
     }
     if query.trim().is_empty() {
-        return Err(Error::InvalidArgument("请提供搜索关键词或 --hash".into()));
+        return Err(Error::InvalidArgument(t!("cli.out.need_query_or_hash")));
     }
     let songs = client.search(query, 1, 5).await?;
     songs
         .into_iter()
         .next()
-        .ok_or_else(|| Error::InvalidArgument(format!("未搜索到与「{query}」相关的歌曲")))
+        .ok_or_else(|| Error::InvalidArgument(tf!("cli.out.no_song_for_query", "query" => query)))
 }
 
 async fn fetch_song_by_hash(
@@ -703,14 +808,12 @@ async fn fetch_song_by_hash(
 ) -> Result<crate::model::Song> {
     let hash = hash.trim().to_ascii_lowercase();
     if hash.len() != 32 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err(Error::InvalidArgument(
-            "--hash 需要 32 位十六进制资源标识".into(),
-        ));
+        return Err(Error::InvalidArgument(t!("cli.out.invalid_hash")));
     }
     let mut song = crate::model::Song {
         hash: hash.clone(),
         hashes: std::collections::BTreeMap::new(),
-        title: format!("未知曲目 {}", hash.chars().take(8).collect::<String>()),
+        title: tf!("cli.out.unknown_track", "hash" => hash.chars().take(8).collect::<String>()),
         artist: String::new(),
         album: String::new(),
         album_id,
@@ -849,7 +952,7 @@ async fn fetch_song_by_hash(
 
 fn print_songs(songs: &[crate::model::Song]) {
     if songs.is_empty() {
-        println!("没有找到匹配的歌曲。");
+        println!("{}", t!("cli.out.no_songs"));
         return;
     }
     for (i, s) in songs.iter().enumerate() {
@@ -860,13 +963,16 @@ fn print_songs(songs: &[crate::model::Song]) {
         );
         let album = if s.album.is_empty() { "-" } else { &s.album };
         println!(
-            "{:>2}. {} - {}  [{}]  专辑：{}  mix_id={}",
-            i + 1,
-            s.artist,
-            s.title,
-            dur,
-            album,
-            s.mix_song_id
+            "{}",
+            tf!(
+                "cli.out.song_row",
+                "index" => format!("{:>2}", i + 1),
+                "artist" => s.artist,
+                "title" => s.title,
+                "duration" => dur,
+                "album" => album,
+                "mix_id" => s.mix_song_id
+            )
         );
     }
 }
@@ -877,18 +983,21 @@ fn print_privilege(
     membership_label: Option<&str>,
 ) {
     println!(
-        "曲目：{} - {}（{}）\nalbum_audio_id={}  album_id={}  时长={}s",
-        song.artist,
-        song.title,
-        song.hash,
-        song.album_audio_id,
-        song.album_id,
-        song.duration_ms / 1000
+        "{}",
+        tf!(
+            "cli.out.privilege_song",
+            "artist" => song.artist,
+            "title" => song.title,
+            "hash" => song.hash,
+            "album_audio_id" => song.album_audio_id,
+            "album_id" => song.album_id,
+            "duration" => song.duration_ms / 1000
+        )
     );
     if let Some(m) = membership_label {
-        println!("账号会员预检状态：{m}");
+        println!("{}", tf!("cli.out.privilege_vip", "label" => m));
     }
-    println!("\n音质            存在   大小      码率      预检权益提示");
+    println!("{}", t!("cli.out.privilege_header"));
     println!("{}", "-".repeat(74));
     for it in items {
         let br = if it.bitrate > 0 {
@@ -899,15 +1008,17 @@ fn print_privilege(
         println!(
             "{:<14}  {:<4}  {:<9} {:<9} {}",
             format!("{} ({})", it.quality.label(), it.quality.as_param()),
-            if it.exists { "是" } else { "否" },
+            if it.exists {
+                t!("cli.out.yes")
+            } else {
+                t!("cli.out.no")
+            },
             it.size_text,
             br,
             it.note
         );
     }
-    println!(
-        "\n说明：预检仅供参考（实测存在预检 privilege!=0 但直链可取的情况），最终以取链与下载后 ffprobe 校验为准。"
-    );
+    println!("{}", t!("cli.out.privilege_note"));
 }
 
 pub fn parse_indices(spec: &str) -> Result<Vec<usize>> {
@@ -918,17 +1029,16 @@ pub fn parse_indices(spec: &str) -> Result<Vec<usize>> {
             continue;
         }
         if let Some((a, b)) = p.split_once('-') {
-            let start: usize = a
-                .trim()
-                .parse()
-                .map_err(|_| Error::InvalidArgument(format!("无效的序号区间 `{p}`")))?;
-            let end: usize = b
-                .trim()
-                .parse()
-                .map_err(|_| Error::InvalidArgument(format!("无效的序号区间 `{p}`")))?;
+            let start: usize = a.trim().parse().map_err(|_| {
+                Error::InvalidArgument(tf!("cli.out.invalid_index_range", "spec" => p))
+            })?;
+            let end: usize = b.trim().parse().map_err(|_| {
+                Error::InvalidArgument(tf!("cli.out.invalid_index_range", "spec" => p))
+            })?;
             if start == 0 || end < start || end - start > 200 {
-                return Err(Error::InvalidArgument(format!(
-                    "序号区间必须满足 1 <= 起 <= 止 且跨度 <= 200：{p}"
+                return Err(Error::InvalidArgument(tf!(
+                    "cli.out.invalid_index_range_bounds",
+                    "spec" => p
                 )));
             }
             for n in start..=end {
@@ -937,9 +1047,9 @@ pub fn parse_indices(spec: &str) -> Result<Vec<usize>> {
         } else {
             let n: usize = p
                 .parse()
-                .map_err(|_| Error::InvalidArgument(format!("无效序号 `{p}`")))?;
+                .map_err(|_| Error::InvalidArgument(tf!("cli.out.invalid_index", "spec" => p)))?;
             if n == 0 {
-                return Err(Error::InvalidArgument("搜索结果序号从 1 开始".into()));
+                return Err(Error::InvalidArgument(t!("cli.out.index_starts_at_one")));
             }
             out.push(n);
         }
@@ -947,7 +1057,7 @@ pub fn parse_indices(spec: &str) -> Result<Vec<usize>> {
     out.sort_unstable();
     out.dedup();
     if out.is_empty() {
-        return Err(Error::InvalidArgument("未提供有效序号".into()));
+        return Err(Error::InvalidArgument(t!("cli.out.no_valid_index")));
     }
     Ok(out)
 }
@@ -977,9 +1087,9 @@ async fn cmd_download(
     let mut songs: Vec<(crate::model::Song, Option<String>)> = Vec::new();
     if !hashes.is_empty() {
         if !query.is_empty() {
-            return Err(Error::InvalidArgument(
-                "--hash 与关键词搜索下载不能同时使用".into(),
-            ));
+            return Err(Error::InvalidArgument(t!(
+                "cli.out.hash_and_query_conflict"
+            )));
         }
         let mut seen = std::collections::HashSet::new();
         for h in hashes {
@@ -993,9 +1103,9 @@ async fn cmd_download(
         }
     } else {
         if query.is_empty() {
-            return Err(Error::InvalidArgument(
-                "请提供搜索关键词，或使用 --hash <HASH> 指定资源".into(),
-            ));
+            return Err(Error::InvalidArgument(t!(
+                "cli.out.need_query_or_flag_hash"
+            )));
         }
         let indices = if all {
             vec![1]
@@ -1004,26 +1114,25 @@ async fn cmd_download(
         };
         let max_idx = indices.iter().copied().max().unwrap_or(1);
         if max_idx > 50 || limit.is_some_and(|limit| !(1..=50).contains(&limit)) {
-            return Err(Error::InvalidArgument(
-                "--index 与 --limit 必须在 1..=50 内".into(),
-            ));
+            return Err(Error::InvalidArgument(t!("cli.out.index_limit_bounds")));
         }
         if limit.is_some_and(|limit| max_idx > limit as usize) {
-            return Err(Error::InvalidArgument("--index 超出指定的 --limit".into()));
+            return Err(Error::InvalidArgument(t!("cli.out.index_exceeds_limit")));
         }
         let page_size = limit.unwrap_or(max_idx.max(10) as u32);
         let found = client.search(&query.join(" "), 1, page_size).await?;
         if found.is_empty() {
-            return Err(Error::InvalidArgument("搜索无结果".into()));
+            return Err(Error::InvalidArgument(t!("cli.out.search_empty")));
         }
         if all {
             songs = found.into_iter().map(|s| (s, None)).collect();
         } else {
             for idx in indices {
                 let s = found.get(idx - 1).ok_or_else(|| {
-                    Error::InvalidArgument(format!(
-                        "序号 {idx} 超出搜索结果数量（本次返回 {} 条，可调大 --limit）",
-                        found.len()
+                    Error::InvalidArgument(tf!(
+                        "cli.out.index_out_of_range",
+                        "index" => idx,
+                        "count" => found.len()
                     ))
                 })?;
                 songs.push((s.clone(), None));
@@ -1045,7 +1154,7 @@ async fn cmd_download(
             )
             .await?;
             for warning in warnings {
-                eprintln!("提示：{warning}");
+                eprintln!("{}", tf!("cli.out.hint", "message" => warning));
             }
             let mut resolved = false;
             for candidate in candidates {
@@ -1062,24 +1171,31 @@ async fn cmd_download(
                             .unwrap_or_default();
                         let declared = match stream.ext_hint.trim_start_matches('.') {
                             hint @ ("mp3" | "flac" | "ogg" | "aac" | "m4a" | "wav" | "dsf") => hint,
-                            _ => "未知",
+                            _ => crate::t_static!("cli.out.unknown"),
                         };
                         println!(
-                            "[可解析] {} · {} · {} · {} · 上游格式提示 {}（媒体未验证）",
-                            song.title,
-                            candidate.quality.label(),
-                            stream.route,
-                            host,
-                            declared
+                            "{}",
+                            tf!(
+                                "cli.out.dry_run_ok",
+                                "title" => song.title,
+                                "quality" => candidate.quality.label(),
+                                "route" => stream.route,
+                                "host" => host,
+                                "hint" => declared
+                            )
                         );
                         resolved = true;
                         break;
                     }
                     Err(e @ Error::SsaRequired(_)) => return Err(e),
                     Err(e) => eprintln!(
-                        "[未取到] {} · {}：{e}",
-                        song.title,
-                        candidate.quality.label()
+                        "{}",
+                        tf!(
+                            "cli.out.dry_run_failed",
+                            "title" => song.title,
+                            "quality" => candidate.quality.label(),
+                            "message" => e
+                        )
                     ),
                 }
             }
@@ -1092,7 +1208,7 @@ async fn cmd_download(
     let cancel_for_signal = cancel.clone();
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
-            eprintln!("\n收到 Ctrl+C，正在取消所有任务并清理临时文件…");
+            eprintln!("{}", t!("cli.out.ctrl_c"));
             cancel_for_signal.cancel();
         }
     });
@@ -1127,37 +1243,26 @@ async fn cmd_download(
                     Ok(out) => {
                         eprintln!();
                         println!(
-                            "[{done}/{total_tasks}] ✓ {} -> {} [{}，{}，标签:{} 歌词:{} 封面:{}]",
-                            label,
-                            out.path.display(),
-                            out.actual_quality_label,
-                            if out.transcoded {
-                                "已转码"
-                            } else {
-                                "原编码直出"
-                            },
-                            if out.tags_written {
-                                "已写入"
-                            } else {
-                                "未写入"
-                            },
-                            if out.lyrics_embedded {
-                                "已内嵌"
-                            } else {
-                                "无"
-                            },
-                            if out.cover_embedded {
-                                "已内嵌"
-                            } else {
-                                "无"
-                            },
+                            "{}",
+                            tf!(
+                                "cli.out.download_ok",
+                                "done" => done,
+                                "total" => total_tasks,
+                                "label" => label,
+                                "path" => out.path.display(),
+                                "quality" => out.actual_quality_label,
+                                "transcode" => if out.transcoded { t!("cli.out.transcoded") } else { t!("cli.out.original_encoding") },
+                                "tags" => if out.tags_written { t!("cli.out.written") } else { t!("cli.out.not_written") },
+                                "lyrics" => if out.lyrics_embedded { t!("cli.out.embedded") } else { t!("cli.out.none") },
+                                "cover" => if out.cover_embedded { t!("cli.out.embedded") } else { t!("cli.out.none") }
+                            )
                         );
                         for w in &out.warnings {
-                            println!("    提示：{w}");
+                            println!("{}", tf!("cli.out.warning_indent", "message" => w));
                         }
                     }
                     Err(e) => {
-                        eprintln!("\n[{done}/{total_tasks}] ✗ {label} 失败：{e}");
+                        eprintln!("{}", tf!("cli.out.download_failed", "done" => done, "total" => total_tasks, "label" => label, "message" => e));
                     }
                 }
                 (label, res)
@@ -1171,11 +1276,14 @@ async fn cmd_download(
         .await;
     let summary = summary_from_results(results);
     println!(
-        "\n汇总：成功 {}，失败 {}，取消 {}（共 {}）",
-        summary.succeeded.len(),
-        summary.failed.len(),
-        summary.cancelled.len(),
-        total_tasks
+        "{}",
+        tf!(
+            "cli.out.summary",
+            "succeeded" => summary.succeeded.len(),
+            "failed" => summary.failed.len(),
+            "cancelled" => summary.cancelled.len(),
+            "total" => total_tasks
+        )
     );
     Ok(
         if summary.failed.is_empty() && summary.cancelled.is_empty() {
@@ -1213,9 +1321,16 @@ fn print_cli_progress(
             if st.last_stage != s {
                 st.last_stage = s.clone();
                 if multi {
-                    eprintln!("  [{label}] {s}");
+                    eprintln!(
+                        "{}",
+                        tf!("cli.out.progress_stage", "label" => label, "stage" => s)
+                    );
                 } else {
-                    let _ = write!(std::io::stderr(), "\r\x1b[2K  [{label}] {s}");
+                    let _ = write!(
+                        std::io::stderr(),
+                        "\r\x1b[2K{}",
+                        tf!("cli.out.progress_stage", "label" => label, "stage" => s)
+                    );
                     let _ = std::io::stderr().flush();
                 }
             }
@@ -1241,7 +1356,11 @@ fn print_cli_progress(
                     if multi {
                         eprintln!("  [{label}] {line}");
                     } else {
-                        let _ = write!(std::io::stderr(), "\r\x1b[2K  [{label}] 下载 {line}");
+                        let _ = write!(
+                            std::io::stderr(),
+                            "{}",
+                            tf!("cli.out.progress_bytes", "label" => label, "line" => line)
+                        );
                         let _ = std::io::stderr().flush();
                     }
                 }
@@ -1249,7 +1368,10 @@ fn print_cli_progress(
         }
         DownloadEvent::QualityResolved { quality, route } => {
             if multi {
-                eprintln!("  [{label}] 使用音质 {}（{} 通道）", quality.label(), route);
+                eprintln!(
+                    "{}",
+                    tf!("cli.out.progress_quality", "label" => label, "quality" => quality.label(), "route" => route)
+                );
             }
         }
     }

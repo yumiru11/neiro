@@ -8,6 +8,7 @@
 use crate::crypto::{md5_hex, mid_from_guid, random_alnum};
 use crate::error::{Error, Result};
 use crate::platform::Platform;
+use crate::tf;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -214,15 +215,16 @@ impl SessionStore {
             Err(e) => return Err(Error::io_path(&self.path, e)),
         };
         let file: SessionFile = serde_json::from_str(&text).map_err(|e| {
-            Error::Config(format!(
-                "会话文件 {} 已损坏（{e}），请先备份",
-                self.path.display()
+            Error::Config(tf!(
+                "domain.session.corrupt_file",
+                "path" => self.path.display(),
+                "error" => e
             ))
         })?;
         if file.version != default_version() {
-            return Err(Error::Config(format!(
-                "不支持会话文件版本 {}",
-                file.version
+            return Err(Error::Config(tf!(
+                "domain.session.unsupported_version",
+                "version" => file.version
             )));
         }
         Ok(file)
@@ -234,7 +236,7 @@ impl SessionStore {
         let mut tmp = tempfile::NamedTempFile::new_in(self.parent())
             .map_err(|e| Error::io_path(self.parent(), e))?;
         let data = serde_json::to_vec_pretty(file)
-            .map_err(|e| Error::Config(format!("序列化会话失败：{e}")))?;
+            .map_err(|e| Error::Config(tf!("domain.session.serialize_failed", "error" => e)))?;
         tmp.write_all(&data)
             .and_then(|()| tmp.as_file().sync_all())
             .map_err(|e| Error::io_path(tmp.path(), e))?;
@@ -301,9 +303,9 @@ impl SessionStore {
             Err(e @ Error::Io { .. }) => Err(e),
             Err(Error::Config(_)) => {
                 if self.path.symlink_metadata().is_err() {
-                    return Err(Error::Config(format!(
-                        "会话文件 {} 不可读，已保留现场",
-                        self.path.display()
+                    return Err(Error::Config(tf!(
+                        "domain.session.unreadable_preserved",
+                        "path" => self.path.display()
                     )));
                 }
                 let stamp = now_secs();
@@ -319,10 +321,12 @@ impl SessionStore {
                 if let Err(e) = self.write_disk(&SessionFile::default()) {
                     return match fs::rename(&backup, &self.path) {
                         Ok(()) => Err(e),
-                        Err(rb) => Err(Error::Config(format!(
-                            "重建会话失败（{e}），恢复原文件回 {} 也失败（{rb}）；原始内容保存在 {}",
-                            self.path.display(),
-                            backup.display()
+                        Err(rb) => Err(Error::Config(tf!(
+                            "domain.session.rebuild_failed_restore_failed",
+                            "error" => e,
+                            "path" => self.path.display(),
+                            "restore_error" => rb,
+                            "backup" => backup.display()
                         ))),
                     };
                 }

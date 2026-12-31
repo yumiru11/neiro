@@ -6,6 +6,7 @@ use crate::api::KugouClient;
 use crate::api::LyricCandidate;
 use crate::error::{Error, Result};
 use crate::model::{ResolvedLyrics, Song};
+use crate::tf;
 
 pub fn krc_to_lrc(text: &str) -> String {
     let mut out = Vec::new();
@@ -470,10 +471,10 @@ pub fn encode_krc(krc_text: &str) -> Result<Vec<u8>> {
 
     let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
     enc.write_all(krc_text.as_bytes())
-        .map_err(|e| Error::Crypto(format!("KRC 压缩失败：{e}")))?;
+        .map_err(|e| Error::Crypto(tf!("domain.lyric.krc_compress_failed", "error" => e)))?;
     let compressed = enc
         .finish()
-        .map_err(|e| Error::Crypto(format!("KRC 压缩收尾失败：{e}")))?;
+        .map_err(|e| Error::Crypto(tf!("domain.lyric.krc_compress_finish_failed", "error" => e)))?;
     let mut out = Vec::with_capacity(4 + compressed.len());
     out.extend_from_slice(b"krc1");
     for (i, b) in compressed.iter().enumerate() {

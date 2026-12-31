@@ -13,6 +13,7 @@ pub mod crypto;
 pub mod downloader;
 pub mod error;
 pub mod export;
+pub mod i18n;
 pub mod lyric;
 pub mod metadata;
 pub mod model;

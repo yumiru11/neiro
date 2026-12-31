@@ -4,6 +4,7 @@ use crate::api::KugouClient;
 use crate::config::AppConfig;
 use crate::error::{Error, Result};
 use crate::session::SessionStore;
+use crate::t;
 use crate::tui::state::{App, AppCommand, AppEvent};
 use crate::tui::term::TerminalGuard;
 use crate::tui::ui;
@@ -267,7 +268,7 @@ async fn run_loop_inner(
                 }
                 result = rt.workers.tasks.join_next(), if !rt.workers.tasks.is_empty() => {
                     if matches!(result, Some(Err(_))) {
-                        app.status_message = "后台任务异常退出".into();
+                        app.status_message = t!("tui.status.worker_crashed");
                         dirty = true;
                     }
                 }

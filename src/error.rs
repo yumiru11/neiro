@@ -1,83 +1,99 @@
 //! 会话和请求错误只记录必要的状态与端点信息。
 
+use crate::t;
 use serde_json::Value;
+use std::fmt;
 use std::io;
 use std::path::Path;
-use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-#[derive(Debug, Error)]
+/// 应用错误类型；展示文案随当前语言变化，但错误载荷不携带完整签名 URL 或 token。
+#[derive(Debug)]
 pub enum Error {
-    #[error("参数错误：{0}")]
     InvalidArgument(String),
-
-    #[error("配置错误：{0}")]
     Config(String),
-
-    #[error("网络请求失败（{endpoint}）：{message}")]
-    Http { endpoint: String, message: String },
-
-    #[error("接口返回异常（HTTP {status}，{endpoint}）：{message}")]
+    Http {
+        endpoint: String,
+        message: String,
+    },
     Api {
         endpoint: String,
         status: u16,
         message: String,
     },
-
-    #[error(
-        "触发平台安全验证（SSA）：{0}。请在官方 App 完成验证或重新扫码登录，本工具不伪造滑块/行为指纹。"
-    )]
     SsaRequired(String),
-
-    #[error("需要登录后才能执行此操作：{0}")]
     AuthRequired(String),
-
-    #[error("登录凭证已过期或无效：{0}")]
     AuthExpired(String),
-
-    #[error("二维码登录未完成：{0}")]
     Qr(String),
-
-    #[error("该音质未获得完整播放授权：{0}")]
     NotAuthorized(String),
-
-    #[error("音质静默降级或资源不匹配：{0}")]
     QualityDowngrade(String),
-
-    #[error("音频文件校验失败：{0}")]
     Verification(String),
-
-    #[error("拒绝假无损（禁止把有损源命名或转码为 FLAC）：{0}")]
     FakeLossless(String),
-
-    #[error("音频转码失败：{0}")]
     Transcode(String),
-
-    #[error("标签/封面处理失败：{0}")]
     Tag(String),
-
-    #[error("加密/解密或编码失败：{0}")]
     Crypto(String),
-
-    #[error("文件操作失败（{path}）：{source}")]
     Io {
         path: String,
-        #[source]
         source: io::Error,
     },
-
-    #[error("任务已取消")]
     Cancelled,
-
-    #[error("未能完成下载导出：\n{0}")]
     DownloadFailed(String),
-
-    #[error("操作超时：{0}")]
     Timeout(String),
 }
 
 impl Error {
+    /// 按指定语言渲染错误信息，不依赖进程全局语言（供库调用方使用）。
+    pub fn message(&self, lang: crate::i18n::Language) -> String {
+        use crate::i18n::{tr_fmt_lang, tr_lang_static};
+
+        match self {
+            Self::InvalidArgument(m) => {
+                tr_fmt_lang(lang, "err.invalid_argument", &[("message", m)])
+            }
+            Self::Config(m) => tr_fmt_lang(lang, "err.config", &[("message", m)]),
+            Self::Http { endpoint, message } => tr_fmt_lang(
+                lang,
+                "err.http",
+                &[("endpoint", endpoint), ("message", message)],
+            ),
+            Self::Api {
+                endpoint,
+                status,
+                message,
+            } => tr_fmt_lang(
+                lang,
+                "err.api",
+                &[
+                    ("status", &status.to_string()),
+                    ("endpoint", endpoint),
+                    ("message", message),
+                ],
+            ),
+            Self::SsaRequired(m) => tr_fmt_lang(lang, "err.ssa_required", &[("message", m)]),
+            Self::AuthRequired(m) => tr_fmt_lang(lang, "err.auth_required", &[("message", m)]),
+            Self::AuthExpired(m) => tr_fmt_lang(lang, "err.auth_expired", &[("message", m)]),
+            Self::Qr(m) => tr_fmt_lang(lang, "err.qr", &[("message", m)]),
+            Self::NotAuthorized(m) => tr_fmt_lang(lang, "err.not_authorized", &[("message", m)]),
+            Self::QualityDowngrade(m) => {
+                tr_fmt_lang(lang, "err.quality_downgrade", &[("message", m)])
+            }
+            Self::Verification(m) => tr_fmt_lang(lang, "err.verification", &[("message", m)]),
+            Self::FakeLossless(m) => tr_fmt_lang(lang, "err.fake_lossless", &[("message", m)]),
+            Self::Transcode(m) => tr_fmt_lang(lang, "err.transcode", &[("message", m)]),
+            Self::Tag(m) => tr_fmt_lang(lang, "err.tag", &[("message", m)]),
+            Self::Crypto(m) => tr_fmt_lang(lang, "err.crypto", &[("message", m)]),
+            Self::Io { path, source } => tr_fmt_lang(
+                lang,
+                "err.io",
+                &[("path", path), ("message", &source.to_string())],
+            ),
+            Self::Cancelled => tr_lang_static(lang, "err.cancelled").to_owned(),
+            Self::DownloadFailed(m) => tr_fmt_lang(lang, "err.download_failed", &[("message", m)]),
+            Self::Timeout(m) => tr_fmt_lang(lang, "err.timeout", &[("message", m)]),
+        }
+    }
+
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Cancelled => 130,
@@ -100,23 +116,23 @@ impl Error {
 
     pub fn http(endpoint: &str, err: reqwest::Error) -> Self {
         let message = if err.is_timeout() {
-            "请求超时".to_string()
+            t!("err.http_timeout")
         } else if err.is_connect() {
-            "无法建立连接（请检查网络或代理设置）".to_string()
+            t!("err.http_connect")
         } else {
             // reqwest 的 Display 可能包含完整 URL（含 token/signature），这里仅保留错误类别。
             let mut parts = Vec::new();
             if err.is_body() {
-                parts.push("响应体读取错误");
+                parts.push(t!("err.http_body"));
             }
             if err.is_decode() {
-                parts.push("响应解码错误");
+                parts.push(t!("err.http_decode"));
             }
             if err.is_redirect() {
-                parts.push("重定向错误");
+                parts.push(t!("err.http_redirect"));
             }
             if parts.is_empty() {
-                "HTTP 客户端错误".to_string()
+                t!("err.http_client")
             } else {
                 parts.join("、")
             }
@@ -124,6 +140,21 @@ impl Error {
         Self::Http {
             endpoint: endpoint.to_string(),
             message,
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message(crate::i18n::language()))
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            _ => None,
         }
     }
 }
@@ -141,7 +172,7 @@ pub fn safe_endpoint(url: &str) -> String {
                 u.path()
             )
         }
-        Err(_) => "<无效 URL>".into(),
+        Err(_) => t!("err.safe_endpoint_invalid"),
     }
 }
 
@@ -158,7 +189,7 @@ pub fn summarize_api_json(value: &Value) -> String {
         })
         .collect::<Vec<_>>();
     if fields.is_empty() {
-        "无可用状态码".into()
+        t!("err.api_no_status")
     } else {
         fields.join(", ")
     }

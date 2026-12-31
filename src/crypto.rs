@@ -7,6 +7,7 @@
 //! 2. AES-CBC 统一交给 `cbc` 库做一次 PKCS7 填充（不做双重填充）。
 
 use crate::error::{Error, Result};
+use crate::{t, tf};
 use aes::{Aes128, Aes256};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -123,29 +124,33 @@ pub fn random_alnum(len: usize, alphabet: &[u8]) -> String {
 pub fn aes_encrypt_pkcs7(key: &[u8], iv: &[u8], plain: &[u8]) -> Result<Vec<u8>> {
     match key.len() {
         16 => Ok(Encryptor::<Aes128>::new_from_slices(key, iv)
-            .map_err(|e| Error::Crypto(format!("AES-128 初始化失败：{e}")))?
+            .map_err(|e| Error::Crypto(tf!("domain.crypto.aes128_init_failed", "error" => e)))?
             .encrypt_padded_vec_mut::<Pkcs7>(plain)),
         32 => Ok(Encryptor::<Aes256>::new_from_slices(key, iv)
-            .map_err(|e| Error::Crypto(format!("AES-256 初始化失败：{e}")))?
+            .map_err(|e| Error::Crypto(tf!("domain.crypto.aes256_init_failed", "error" => e)))?
             .encrypt_padded_vec_mut::<Pkcs7>(plain)),
-        n => Err(Error::Crypto(format!("不支持的 AES 密钥长度：{n} 字节"))),
+        n => Err(Error::Crypto(
+            tf!("domain.crypto.aes_key_length_unsupported", "length" => n),
+        )),
     }
 }
 
 pub fn aes_decrypt_pkcs7(key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>> {
     if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(16) {
-        return Err(Error::Crypto("AES-CBC 密文长度不是 16 的整数倍".into()));
+        return Err(Error::Crypto(t!("domain.crypto.aes_cbc_block_length")));
     }
     match key.len() {
         16 => Decryptor::<Aes128>::new_from_slices(key, iv)
-            .map_err(|e| Error::Crypto(format!("AES-128 初始化失败：{e}")))?
+            .map_err(|e| Error::Crypto(tf!("domain.crypto.aes128_init_failed", "error" => e)))?
             .decrypt_padded_vec_mut::<Pkcs7>(ciphertext)
-            .map_err(|_| Error::Crypto("AES-128 解密或 PKCS7 去填充失败".into())),
+            .map_err(|_| Error::Crypto(t!("domain.crypto.aes128_decrypt_failed"))),
         32 => Decryptor::<Aes256>::new_from_slices(key, iv)
-            .map_err(|e| Error::Crypto(format!("AES-256 初始化失败：{e}")))?
+            .map_err(|e| Error::Crypto(tf!("domain.crypto.aes256_init_failed", "error" => e)))?
             .decrypt_padded_vec_mut::<Pkcs7>(ciphertext)
-            .map_err(|_| Error::Crypto("AES-256 解密或 PKCS7 去填充失败".into())),
-        n => Err(Error::Crypto(format!("不支持的 AES 密钥长度：{n} 字节"))),
+            .map_err(|_| Error::Crypto(t!("domain.crypto.aes256_decrypt_failed"))),
+        n => Err(Error::Crypto(
+            tf!("domain.crypto.aes_key_length_unsupported", "length" => n),
+        )),
     }
 }
 
@@ -161,9 +166,9 @@ fn load_public_key(pem: &str) -> Result<RsaPublicKey> {
         .collect();
     let der = B64
         .decode(b64.as_bytes())
-        .map_err(|e| Error::Crypto(format!("RSA 公钥 Base64 解码失败：{e}")))?;
+        .map_err(|e| Error::Crypto(tf!("domain.crypto.rsa_pubkey_base64_failed", "error" => e)))?;
     RsaPublicKey::from_public_key_der(&der)
-        .map_err(|e| Error::Crypto(format!("RSA 公钥解析失败：{e}")))
+        .map_err(|e| Error::Crypto(tf!("domain.crypto.rsa_pubkey_parse_failed", "error" => e)))
 }
 
 /// RSAES-PKCS1-v1_5 加密，返回定长小写 hex（256 字符）。
@@ -172,7 +177,7 @@ pub fn rsa_pkcs1_hex(pem: &str, msg: &[u8]) -> Result<String> {
     let mut rng = OsRng;
     let out = key
         .encrypt(&mut rng, Pkcs1v15Encrypt, msg)
-        .map_err(|e| Error::Crypto(format!("RSA PKCS#1 加密失败：{e}")))?;
+        .map_err(|e| Error::Crypto(tf!("domain.crypto.rsa_pkcs1_encrypt_failed", "error" => e)))?;
     Ok(hex::encode(out))
 }
 
@@ -181,10 +186,10 @@ pub fn rsa_raw_hex(pem: &str, msg: &[u8]) -> Result<String> {
     let key = load_public_key(pem)?;
     let k = key.size();
     if msg.len() > k {
-        return Err(Error::Crypto(format!(
-            "RSA raw 明文 {} 字节超过密钥长度 {} 字节",
-            msg.len(),
-            k
+        return Err(Error::Crypto(tf!(
+            "domain.crypto.rsa_raw_too_long",
+            "actual" => msg.len(),
+            "limit" => k
         )));
     }
     let mut em = vec![0u8; k];
@@ -235,9 +240,7 @@ pub fn decrypt_register_response(raw: &[u8], short_key: &str) -> Result<Vec<u8>>
     {
         return Ok(pt);
     }
-    Err(Error::Crypto(
-        "设备注册响应解密失败（非明文 JSON、base64 AES 或二进制 AES 密文）".into(),
-    ))
+    Err(Error::Crypto(t!("domain.crypto.register_decrypt_failed")))
 }
 
 /// 登录/续期临时会话 AES：tempKey 16 字符 -> MD5 hex（32 个 ASCII 字符）作 AES-256 key，
@@ -273,8 +276,9 @@ impl SessionAes {
     }
 
     pub fn decrypt_hex(&self, cipher_hex: &str) -> Result<Vec<u8>> {
-        let ct = hex::decode(cipher_hex.trim())
-            .map_err(|e| Error::Crypto(format!("secu_params hex 解码失败：{e}")))?;
+        let ct = hex::decode(cipher_hex.trim()).map_err(|e| {
+            Error::Crypto(tf!("domain.crypto.secu_params_hex_failed", "error" => e))
+        })?;
         aes_decrypt_pkcs7(&self.key, &self.iv, &ct)
     }
 }
@@ -282,7 +286,7 @@ impl SessionAes {
 /// `p3` 固定平台 AES-256（key/iv 为 ASCII 字符串），返回 hex。
 pub fn fixed_aes256_encrypt_hex(plain: &[u8], key_ascii: &str, iv_ascii: &str) -> Result<String> {
     if key_ascii.len() != 32 || iv_ascii.len() != 16 {
-        return Err(Error::Crypto("固定 AES-256 key/iv 长度不合法".into()));
+        return Err(Error::Crypto(t!("domain.crypto.fixed_aes_len_invalid")));
     }
     let ct = aes_encrypt_pkcs7(key_ascii.as_bytes(), iv_ascii.as_bytes(), plain)?;
     Ok(hex::encode(ct))
@@ -298,7 +302,7 @@ pub fn decode_krc_payload(raw: &[u8]) -> Result<String> {
     use std::io::Read;
 
     if raw.len() < 5 || &raw[..4] != b"krc1" {
-        return Err(Error::Crypto("KRC 数据缺少 4 字节 `krc1` 头".into()));
+        return Err(Error::Crypto(t!("domain.crypto.krc_missing_header")));
     }
     let mut xored = Vec::with_capacity(raw.len() - 4);
     for (i, b) in raw[4..].iter().enumerate() {
@@ -309,11 +313,12 @@ pub fn decode_krc_payload(raw: &[u8]) -> Result<String> {
     let mut buf = Vec::new();
     decoder
         .read_to_end(&mut buf)
-        .map_err(|e| Error::Crypto(format!("KRC zlib 解压失败：{e}")))?;
+        .map_err(|e| Error::Crypto(tf!("domain.crypto.krc_zlib_failed", "error" => e)))?;
     if buf.len() > MAX_LYRICS {
-        return Err(Error::Verification("KRC 解压内容超过 2 MiB".into()));
+        return Err(Error::Verification(t!("domain.crypto.krc_too_large")));
     }
-    String::from_utf8(buf).map_err(|e| Error::Crypto(format!("KRC 解压内容不是有效 UTF-8：{e}")))
+    String::from_utf8(buf)
+        .map_err(|e| Error::Crypto(tf!("domain.crypto.krc_invalid_utf8", "error" => e)))
 }
 
 #[cfg(test)]

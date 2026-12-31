@@ -33,10 +33,16 @@ impl Platform {
         }
     }
 
-    pub const fn app_name(self) -> &'static str {
+    /// 按当前语言返回官方 App 的展示名称。
+    pub fn app_name(self) -> &'static str {
+        self.app_name_lang(crate::i18n::language())
+    }
+
+    /// 按指定语言返回官方 App 的展示名称。
+    pub fn app_name_lang(self, lang: crate::i18n::Language) -> &'static str {
         match self {
-            Self::Standard => "酷狗音乐 App",
-            Self::Lite => "酷狗概念版 App",
+            Self::Standard => crate::t_lang_static!(lang, "platform.app_name.standard"),
+            Self::Lite => crate::t_lang_static!(lang, "platform.app_name.lite"),
         }
     }
 
@@ -118,9 +124,9 @@ impl FromStr for Platform {
         match s.trim().to_ascii_lowercase().as_str() {
             "standard" | "std" => Ok(Self::Standard),
             "lite" | "concept" | "youth" => Ok(Self::Lite),
-            other => Err(crate::error::Error::InvalidArgument(format!(
-                "未知平台 {other}，可选 standard（标准版）或 lite（概念版）"
-            ))),
+            other => Err(crate::error::Error::InvalidArgument(
+                crate::tf!("platform.unknown", "value" => other),
+            )),
         }
     }
 }

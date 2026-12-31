@@ -90,7 +90,7 @@ impl Song {
             artist = non_empty_first(v, &["AuthorName", "Uploader"]);
         }
         if title.is_empty() {
-            title = "未命名曲目".to_string();
+            title = crate::t!("model.untitled_track");
         }
 
         let album_id = loose_u64(v.get("AlbumID").or_else(|| v.get("album_id")));
@@ -261,7 +261,7 @@ impl Song {
 
     pub fn display_artist(&self) -> &str {
         if self.artist.is_empty() {
-            "未知歌手"
+            crate::t_static!("model.unknown_artist")
         } else {
             &self.artist
         }
@@ -312,25 +312,31 @@ impl AccountVipStatus {
         self.super_vip || self.deluxe_vip || self.concept_vip
     }
 
+    /// 按当前语言返回会员状态展示文案。
     pub fn label(&self) -> String {
+        self.label_lang(crate::i18n::language())
+    }
+
+    /// 按指定语言返回会员状态展示文案。
+    pub fn label_lang(&self, lang: crate::i18n::Language) -> String {
         if !self.logged_in {
-            return "未登录".to_string();
+            return crate::t_lang!(lang, "model.vip.not_logged");
         }
         let mut parts = Vec::new();
         if self.super_vip {
-            parts.push("超级VIP");
+            parts.push(crate::t_lang!(lang, "model.vip.super"));
         }
         if self.deluxe_vip {
-            parts.push("豪华VIP");
+            parts.push(crate::t_lang!(lang, "model.vip.deluxe"));
         }
         if self.concept_vip {
-            parts.push("概念VIP");
+            parts.push(crate::t_lang!(lang, "model.vip.concept"));
         }
         if self.music_vip {
-            parts.push("畅听VIP");
+            parts.push(crate::t_lang!(lang, "model.vip.music"));
         }
         if parts.is_empty() {
-            "已登录（无 VIP 标识）".to_string()
+            crate::t_lang!(lang, "model.vip.logged_no_vip")
         } else {
             parts.join(" / ")
         }

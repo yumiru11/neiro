@@ -7,6 +7,7 @@ use crate::lyric::fetch_lyrics_for_song;
 use crate::metadata::{CoverData, fetch_cover_best};
 use crate::model::Song;
 use crate::tui::state::{AppEvent, RgbPreview};
+use crate::{t, tf};
 use futures_util::FutureExt;
 use image::imageops::FilterType;
 use std::panic::AssertUnwindSafe;
@@ -104,7 +105,7 @@ impl WorkerContext {
                     let cover = fetch_cover_best(&client, &song).await?;
                     tokio::task::spawn_blocking(move || cover_data_to_rgb_preview(&cover, 32, 52))
                         .await
-                        .map_err(|e| Error::Tag(format!("封面缩放任务异常：{e}")))?
+                        .map_err(|e| Error::Tag(tf!("tui.error.cover_scale_task", "error" => e)))?
                 }
                 .await
                 .map_err(|e| e.to_string());
@@ -235,7 +236,9 @@ impl WorkerContext {
             let result = AssertUnwindSafe(work)
                 .catch_unwind()
                 .await
-                .unwrap_or_else(|_| Err(Error::Verification("下载任务异常退出".into())));
+                .unwrap_or_else(|_| {
+                    Err(Error::Verification(t!("tui.error.download_task_crashed")))
+                });
             let cancelled = matches!(result, Err(Error::Cancelled));
             let _ = tx
                 .send(AppEvent::DownloadFinished {
@@ -254,7 +257,7 @@ pub fn cover_data_to_rgb_preview(
     max_px_rows: u16,
 ) -> Result<RgbPreview> {
     let img = image::load_from_memory(&cover.bytes)
-        .map_err(|e| Error::Tag(format!("封面解码失败：{e}")))?;
+        .map_err(|e| Error::Tag(tf!("tui.error.cover_decode_failed", "error" => e)))?;
     let (ow, oh) = (img.width().max(1), img.height().max(1));
     let scale = (f64::from(max_cols.max(1)) / f64::from(ow))
         .min(f64::from(max_px_rows.max(1)) / f64::from(oh))
